@@ -9,6 +9,16 @@ import time
 FIELDS = ("tx_pps", "rx_pps", "opackets", "ipackets", "oerrors", "ierrors", "tx_bps", "rx_bps")
 OUTPUT = Path(__file__).resolve().parent / "web" / "telemetry.json"
 
+
+def load_stl_api():
+    try:
+        from trex.stl import api
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("trex", "trex.stl", "trex.stl.api"):
+            raise
+        from trex_stl_lib import api
+    return api
+
 def normalize(stats, ports):
     result = []
     for port in ports:
@@ -35,12 +45,9 @@ def main():
     if not args.ports or len(set(args.ports)) != len(args.ports) or min(args.ports) < 0:
         parser.error("Supply distinct nonnegative port IDs")
     try:
-        from trex.stl.api import STLClient
-    except ImportError:
-        try:
-            from trex_stl_lib.api import STLClient
-        except ImportError:
-            parser.error("Use the matching TRex release's Python client path (see README)")
+        STLClient = load_stl_api().STLClient
+    except ImportError as exc:
+        parser.error(f"Check the matching TRex Python client and its dependencies: {exc}")
     client = None
     try:
         while True:

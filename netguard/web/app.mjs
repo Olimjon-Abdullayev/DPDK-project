@@ -1,4 +1,5 @@
 import {validate} from "./profile.mjs";
+import {downloadJson, setupBenchmarks} from "./benchmarks.mjs";
 const $=id=>document.getElementById(id);
 const fmt=v=>Number.isFinite(v)?v.toLocaleString("en-US",{maximumFractionDigits:2}):"—";
 const form=$("profile");
@@ -42,5 +43,37 @@ function readForm(){
 }
 function preview(){try{const v=readForm();$("estimate").textContent=fmt(v.pps)+" PPS";$("wire").textContent=fmt(v.l1_mbps)+" Mbps";$("formerror").textContent=""}catch(e){$("estimate").textContent="—";$("wire").textContent="—";$("formerror").textContent=e.message}}
 form.addEventListener("input",preview);form.addEventListener("change",preview);form.addEventListener("reset",()=>setTimeout(preview,0));
-form.addEventListener("submit",e=>{e.preventDefault();try{const v=readForm();const url=URL.createObjectURL(new Blob([JSON.stringify(v.profile,null,2)+"\n"],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="netguard-profile.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);$("formerror").textContent=""}catch(err){$("formerror").textContent=err.message}});
+form.addEventListener("submit", event => {
+  event.preventDefault();
+  try {
+    downloadJson(readForm().profile, "netguard-profile.json");
+  } catch (error) {
+    $("formerror").textContent = error.message;
+  }
+});
+
+const profileFile = $("profile-file");
+$("import-profile").addEventListener("click", () => profileFile.click());
+profileFile.addEventListener("change", async () => {
+  const file = profileFile.files[0];
+  profileFile.value = "";
+  if (!file) return;
+  try {
+    if (file.size > 32768) throw new Error("Profile JSON exceeds 32 KB.");
+    const raw = JSON.parse(await file.text());
+    if (!raw || raw.schema_version !== 1 || typeof raw.name !== "string") {
+      throw new Error("Select a NetGuard version 1 profile.");
+    }
+    const { profile } = validate(raw);
+    for (const input of form.querySelectorAll("[name]")) {
+      input.value = profile[input.name] ?? input.defaultValue ?? "";
+    }
+    form.elements.vlan.value = profile.vlan ?? "";
+    preview();
+  } catch (error) {
+    $("formerror").textContent = error.message;
+  }
+});
+
 setMode("recorded");preview();
+setupBenchmarks();
