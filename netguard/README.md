@@ -61,7 +61,8 @@ python3 -m unittest test_collector test_dashboard
 Node 18+ for the browser-side tests. The suite exercises profile validation, telemetry normalization and the dashboard API with a simulated TRex connection.
 
 ## Cloudflare public demo
-Authorize GitHub in Cloudflare Pages and select this repository and netguard-web branch. No framework preset, no build command, output directory netguard/web. Deploy only the static site; do not include telemetry.json or expose local TRex RPC. A pages.dev hostname is allocated if available. Public UI has no packet execution capability. Recorded benchmark figures are labeled, and live mode stays offline unless a local collector supplies a valid snapshot.
+
+The [hosted NetGuard demo](https://netguard-dpdk.pages.dev/) uses recorded benchmark data. To host your own copy, deploy the tracked contents of `netguard/web` to Cloudflare Pages. For a Git-connected project, use the `netguard-web` branch, leave the framework preset and build command empty, and set the output directory to `netguard/web`.
 
 ## Measurement notes
 Frame size includes 4-byte FCS. The L1 estimate adds 20 bytes per frame for the preamble, start-of-frame delimiter and interframe gap. Mbps uses decimal SI. Use per-flow instrumentation to measure packet loss and latency. The DPDK examples are historical lab observations.

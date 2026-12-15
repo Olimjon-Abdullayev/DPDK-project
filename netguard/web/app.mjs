@@ -23,7 +23,7 @@ async function poll(){
   if(mode!=="live"||busy)return;busy=true;const ticket=epoch;
   try{
     const response=await fetch("telemetry.json",{cache:"no-store",signal:AbortSignal.timeout(4000)});
-    if(!response.ok)throw new Error("Collector unavailable");
+    if(!response.ok||!response.headers.get("Content-Type")?.includes("application/json"))throw new Error("Collector unavailable");
     const d=await response.json();
     if(ticket!==epoch||mode!=="live")return;
     if(!d.ok||!Array.isArray(d.ports)||!d.ports.length||!Number.isFinite(d.timestamp)||Math.abs(Date.now()/1000-d.timestamp)>10)throw new Error("Collector unavailable or stale");
