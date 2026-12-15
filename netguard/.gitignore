@@ -1,0 +1,4 @@
+web/telemetry.json
+web/telemetry.tmp
+__pycache__/
+*.pyc
