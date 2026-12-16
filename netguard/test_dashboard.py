@@ -1,6 +1,7 @@
 from functools import partial
 from http.server import ThreadingHTTPServer
 import json
+import base64
 from pathlib import Path
 import tempfile
 from threading import Event, Thread
@@ -28,6 +29,7 @@ class DashboardTest(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Dashboard, directory=str(WEB)))
         self.addCleanup(self.server.server_close)
         self.server.benchmarks = Benchmarks(self.database, "localhost", LINK)
+        self.server.credential = b"admin:test-password-for-unit-tests"
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         self.thread = Thread(target=self.server.serve_forever)
         self.thread.start()
@@ -37,8 +39,8 @@ class DashboardTest(unittest.TestCase):
         self.server.shutdown()
         self.thread.join()
 
-    def request(self, path, payload=None, origin=None, host=None):
-        headers = {}
+    def request(self, path, payload=None, origin=None, host=None, auth=True):
+        headers = {"Authorization": "Basic " + base64.b64encode(self.server.credential).decode()} if auth else {}
         if host:
             headers["Host"] = host
         if payload is not None:
@@ -55,11 +57,40 @@ class DashboardTest(unittest.TestCase):
         with self.request("/benchmarks.mjs") as script:
             self.assertIn("javascript", script.headers["Content-Type"])
         with self.request("/api/benchmarks") as response:
-            self.assertEqual(json.load(response), {"link": None, "reports": []})
+            self.assertEqual(json.load(response), {"link": None, "profiles": {}, "local": True, "reports": []})
         with self.assertRaises(HTTPError) as error:
             self.request("/api/benchmarks", RUN)
         self.addCleanup(error.exception.close)
         self.assertEqual(error.exception.code, 404)
+
+    def test_requires_authentication(self):
+        for path, payload in [("/", None), ("/api/benchmarks", None), ("/api/telemetry", None),
+                              ("/api/reports.csv", None), ("/api/benchmarks", RUN)]:
+            with self.assertRaises(HTTPError) as error:
+                self.request(path, payload, auth=False)
+            self.assertEqual(error.exception.code, 401)
+            error.exception.close()
+
+    def test_csv_and_approved_profiles(self):
+        self.server.benchmarks.profiles = {"router": LINK, "firewall": LINK}
+        with self.request("/api/benchmarks") as response:
+            self.assertEqual(set(json.load(response)["profiles"]), {"router", "firewall"})
+        with self.assertRaises(HTTPError) as error:
+            self.request("/api/benchmarks", {**RUN, "profile": "unknown"})
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
+        with patch("dashboard.run_link", return_value=[{"id": 0, "opackets": 100}, {"id": 1, "ipackets": 98}]):
+            with self.request("/api/benchmarks", {**RUN, "profile": "router"}) as response:
+                self.assertEqual(json.load(response)["profile"], "router")
+            self.server.benchmarks.worker.join(3)
+        with self.request("/api/reports.csv") as response:
+            self.assertIn("text/csv", response.headers["Content-Type"])
+            self.assertIn(",router,", response.read().decode())
+
+    def test_no_live_telemetry_is_offline(self):
+        with patch("dashboard.OUTPUT", self.database.with_name("missing.json")):
+            with self.request("/api/telemetry") as response:
+                self.assertFalse(json.load(response)["ok"])
 
     def test_rejects_cross_origin_unrecognized_hosts_and_invalid_parameters(self):
         for payload, origin, host, status in [
@@ -154,3 +185,4 @@ class DashboardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

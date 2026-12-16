@@ -1,5 +1,7 @@
 """Read-only TRex STL telemetry collector. Never acquires or resets ports."""
 import argparse
+import fcntl
+import tempfile
 import json
 import math
 import os
@@ -33,9 +35,14 @@ def normalize(stats, ports):
     return result
 
 def publish(data, output=OUTPUT):
-    tmp = output.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
-    os.replace(tmp, output)
+    output = Path(output)
+    fd, filename = tempfile.mkstemp(prefix=".telemetry-", suffix=".tmp", dir=output.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, allow_nan=False)
+        os.replace(filename, output)
+    finally:
+        Path(filename).unlink(missing_ok=True)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -48,6 +55,12 @@ def main():
         STLClient = load_stl_api().STLClient
     except ImportError as exc:
         parser.error(f"Check the matching TRex Python client and its dependencies: {exc}")
+    lock = OUTPUT.parent.parent / ".collector.lock"
+    lock_file = lock.open("a")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        parser.error("Another collector already owns the telemetry file.")
     client = None
     try:
         while True:
@@ -77,6 +90,8 @@ def main():
             except Exception:
                 pass
         publish({"ok": False, "timestamp": time.time(), "ports": []})
+        lock_file.close()
 
 if __name__ == "__main__":
     main()
+

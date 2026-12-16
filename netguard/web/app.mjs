@@ -18,11 +18,11 @@ function draw(){
   for(const [id,i] of [["txline",0],["rxline",1]]){$(id).setAttribute("points",history.map((x,j)=>(40+j*660/Math.max(1,history.length-1))+","+(205-x[i]*180/max)).join(" "))}
 }
 function empty(){history=[];render({ports:[]});for(const id of ["tx","rx","errors","bps"])$(id).textContent="—";}
-function setMode(next){mode=next;epoch++;history=[];draw();$("mode").textContent=next==="live"?"Local telemetry":"Recorded benchmark";$("live").textContent=next==="live"?"Show recorded data":"Connect local telemetry";if(next==="live"){empty();$("status").textContent="Connecting…";$("chartdesc").textContent="Last 60 successful samples.";poll()}else{render(recorded);$("status").textContent="Recorded TRex measurements · not live";$("chartdesc").textContent="No recorded time series. Connect local telemetry to collect samples."}}
+function setMode(next){mode=next;epoch++;history=[];draw();$("mode").textContent=next==="live"?"Local telemetry":"Recorded benchmark";$("live").textContent=next==="live"?"Show recorded data":"Connect local telemetry";if(next==="live"){empty();$("status").textContent="Connecting…";$("chartdesc").textContent="Last 60 successful samples.";poll()}else{render(recorded);$("status").textContent="Recorded TRex measurements · not live";$("chartdesc").textContent="No recorded time series. Live sampling requires a local installation."}}
 async function poll(){
   if(mode!=="live"||busy)return;busy=true;const ticket=epoch;
   try{
-    const response=await fetch("telemetry.json",{cache:"no-store",signal:AbortSignal.timeout(4000)});
+    const response=await fetch("api/telemetry",{cache:"no-store",signal:AbortSignal.timeout(4000)});
     if(!response.ok||!response.headers.get("Content-Type")?.includes("application/json"))throw new Error("Collector unavailable");
     const d=await response.json();
     if(ticket!==epoch||mode!=="live")return;
@@ -76,4 +76,8 @@ profileFile.addEventListener("change", async () => {
 });
 
 setMode("recorded");preview();
-setupBenchmarks();
+setupBenchmarks({ onLocal: () => {
+  $("live").hidden = false;
+  setMode("live");
+}});
+

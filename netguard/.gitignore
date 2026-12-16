@@ -4,3 +4,9 @@ __pycache__/
 *.pyc
 runs.sqlite3*
 link.json
+
+.password
+.collector.lock
+web/.telemetry-*.tmp
+profiles/
+demo-dist/
