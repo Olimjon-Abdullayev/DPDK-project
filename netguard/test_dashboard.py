@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 import unittest
 from unittest.mock import Mock, patch
 
-from dashboard import Benchmarks, Dashboard, WEB, counter_delta, read_link, run_link
+from dashboard import Benchmarks, Dashboard, WEB, counter_delta, read_link, read_run, run_link
 
 
 LINK = {
@@ -156,6 +156,23 @@ class DashboardTest(unittest.TestCase):
         after = dict(id=0, opackets=8, ipackets=2, oerrors=0, ierrors=1)
         self.assertEqual(counter_delta(before, after),
                          dict(id=0, opackets=6, ipackets=None, oerrors=None, ierrors=0))
+
+    def test_protocol_validation_and_bounds(self):
+        for protocol in ("UDP", "TCP", "ICMP"):
+            self.assertEqual(read_run({**RUN, "protocol": protocol}, LINK)["protocol"], protocol)
+        self.assertEqual(read_run(RUN, LINK)["protocol"], "UDP")
+        for payload in ({**RUN, "protocol": "INVALID"}, {**RUN, "protocol": "TCP", "pps": 101},
+                        {**RUN, "protocol": "ICMP", "pps": 101}, {**RUN, "src_ip": "192.0.2.88"}):
+            with self.assertRaises(ValueError):
+                read_run(payload, LINK)
+
+    def test_protocols_persist_and_report(self):
+        for protocol in ("TCP", "ICMP"):
+            with patch("dashboard.run_link", return_value=[{"id": 0, "opackets": 100}, {"id": 1, "ipackets": 100}]):
+                with self.request("/api/benchmarks", {**RUN, "protocol": protocol}) as response:
+                    self.assertEqual(json.load(response)["protocol"], protocol)
+                self.server.benchmarks.worker.join(3)
+                self.assertEqual(self.server.benchmarks.reports()[0]["protocol"], protocol)
 
     def test_driver_releases_its_stream_after_timeout(self):
         class Packet(bytes):
