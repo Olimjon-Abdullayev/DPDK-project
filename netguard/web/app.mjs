@@ -74,6 +74,7 @@ profileFile.addEventListener("change", async () => {
     }
     form.elements.vlan.value = profile.vlan ?? "";
     preview();
+    form.dispatchEvent(new Event("change"));
   } catch (error) {
     $("formerror").textContent = error.message;
   }
@@ -86,7 +87,7 @@ function syncNav(){
   for(const link of links){if(link.hash===current)link.setAttribute("aria-current","location");else link.removeAttribute("aria-current")}
 }
 window.addEventListener("hashchange",syncNav);syncNav();
-setupBenchmarks({ onLocal: () => {
+setupBenchmarks({ getBuilder: readForm, updateBuilderPreview: preview, onLocal: () => {
   $("live").hidden = false;
   setMode("live");
 }});
