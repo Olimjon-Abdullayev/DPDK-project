@@ -15,8 +15,8 @@ export function validate(raw) {
   if(p.vlan && !integer(p.vlan,1,4094)) fail("VLAN ID must be 1–4094.");
   if(!["pps","mbps"].includes(p.rate_unit)||!p.rate||!Number.isFinite(Number(p.rate))||Number(p.rate)<=0) fail("Enter a positive finite rate.");
   if(!integer(p.tx_port,0,255)||!integer(p.rx_port,0,255)||Number(p.tx_port)===Number(p.rx_port)) fail("Choose distinct TX and RX port IDs.");
-  if(!["timed","continuous"].includes(p.duration_mode)) fail("Choose a run mode.");
-  if(p.duration_mode==="timed"&&!integer(p.duration,1,3600)) fail("Duration must be 1–3600 seconds.");
+  if(p.duration_mode!=="timed") fail("Only timed tests are supported.");
+  if(p.duration_mode==="timed"&&!integer(p.duration,1,60)) fail("Duration must be 1–60 seconds.");
   for(const k of ["frame_bytes","rate","tx_port","rx_port"]) p[k]=Number(p[k]);
   p.vlan=p.vlan?Number(p.vlan):null;
   p.src_port=p.protocol==="ICMP"?null:Number(p.src_port);
@@ -26,4 +26,21 @@ export function validate(raw) {
   const pps=p.rate_unit==="pps"?p.rate:p.rate*1e6/(p.frame_bytes*8);
   if(!Number.isFinite(pps)||!Number.isFinite(pps*(p.frame_bytes+20)*8/1e6)) fail("Rate is too large.");
   return {profile:p,pps,l1_mbps:pps*(p.frame_bytes+20)*8/1e6};
+}
+
+// The builder cannot create execution authorization: it must match a locally
+// approved profile. The server receives only the profile ID, never raw addresses.
+export function approvedRun(result, profiles, preferred) {
+  const p = result.profile;
+  const keys = ["src_ip","dst_ip","src_mac","dst_mac","tx_port","rx_port","vlan",
+    ...(p.protocol === "ICMP" ? [] : ["src_port","dst_port"])];
+  const normal = (key, value) => key.endsWith("_mac") ? String(value).toLowerCase() : value ?? null;
+  const matches = Object.keys(profiles).filter(name =>
+    keys.every(k => normal(k,p[k]) === normal(k,profiles[name][k])));
+  const profile = matches.includes(preferred) ? preferred : matches[0];
+  if (!profile) throw new Error("Addresses, MACs, VLAN and ports must match an approved lab link. Load one or ask the local administrator to configure another.");
+  const pps = Math.floor(result.pps);
+  const max = p.protocol === "UDP" ? 1000 : 100;
+  if (pps < 1 || pps > max) throw new Error("Choose 1–" + max + " PPS for " + p.protocol + ".");
+  return {profile, protocol:p.protocol, pps, seconds:p.duration, frame_bytes:p.frame_bytes};
 }
