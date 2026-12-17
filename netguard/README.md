@@ -146,10 +146,15 @@ before replacing it with V2.
 
 The traffic builder validates and imports/exports JSON specifications with
 IPv4 addresses, MAC addresses, TCP/UDP/ICMP, port IDs, frame size, optional VLAN,
-rate and duration. These are **planning specifications**, not runnable streams.
-Continuous, TCP, and ICMP generation are not enabled through the web backend.
+rate and duration. In V2.2 the authenticated local builder can execute timed
+UDP, stateless TCP ACK forwarding checks, and ICMP echo requests. Load an
+approved profile, choose protocol/rate/frame size/duration, confirm the
+isolated link, and run. All results appear in Benchmark reports. TCP is not
+a stateful handshake or application-level throughput test; ICMP is one-way
+forwarding, not a ping RTT measurement. The public demo remains planning-only.
+Continuous execution is not supported.
 
-For a real bounded UDP connectivity/forwarding test, the local operator must
+For a real bounded connectivity/forwarding test, the local operator must
 create and explicitly approve a profile file for an isolated dedicated test
 link. The installer copies a documentation-address example into
 `profiles/example.json`. Edit it to match your own authorized topology.
@@ -163,8 +168,13 @@ python3 dashboard.py --port 8001 --trex localhost --link profiles/router.json
 
 Repeat `--link` to allow multiple device profiles; names derive from filenames.
 Profile addresses and interfaces cannot be overridden by an HTTP request.
+Edit or add the local JSON link files and restart the dashboard to approve
+new endpoints. Builder fields can be edited and exported, but execution
+requires an exact approved match (ICMP has no transport ports). Mbps is
+converted to whole PPS, rounded down; the actual PPS is shown before running.
 Only private IPv4 or RFC 5737 documentation addresses are accepted for lab
-links. Each test permits 1–1,000 PPS, 1–60 seconds, valid Ethernet frame sizes,
+links. UDP permits 1–1,000 PPS; TCP and ICMP permit 1–100 PPS. All tests
+permit 1–60 seconds, valid Ethernet frame sizes,
 and an explicitly configured link. The UI requires an authorization
 acknowledgment. Release dedicated idle ports from other consoles first.
 A run uses non-forced port acquisition, a finite server-side duration and
