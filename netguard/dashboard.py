@@ -1,4 +1,4 @@
-"""Serve the local dashboard and, with a configured link, run UDP benchmarks."""
+"""Serve the local dashboard and, with a configured link, run bounded lab benchmarks."""
 import argparse
 import base64
 import binascii
@@ -71,23 +71,29 @@ def reports_csv(reports):
     writer = csv.writer(out)
     writer.writerow(["run_id", "profile", "started_unix", "finished_unix", "status", "requested_pps",
                      "duration_s", "frame_bytes", "tx_packets_delta", "rx_packets_delta",
-                     "tx_errors_delta", "rx_errors_delta"])
+                     "tx_errors_delta", "rx_errors_delta", "protocol"])
     for r in reports:
         tx = next((p for p in r.get("counters", []) if p["id"] == r["link"]["tx_port"]), {})
         rx = next((p for p in r.get("counters", []) if p["id"] == r["link"]["rx_port"]), {})
         writer.writerow([r["id"], r.get("profile", "default"), r["started"], r.get("finished"),
                          r["status"], r["pps"], r["seconds"], r["frame_bytes"],
-                         tx.get("opackets"), rx.get("ipackets"), tx.get("oerrors"), rx.get("ierrors")])
+                         tx.get("opackets"), rx.get("ipackets"), tx.get("oerrors"), rx.get("ierrors"), r.get("protocol", "UDP")])
     return out.getvalue()
 
 
 def read_run(values, link):
-    if not isinstance(values, dict) or set(values) != {"pps", "seconds", "frame_bytes"}:
-        raise ValueError("Supply pps, seconds and frame_bytes.")
+    required = {"pps", "seconds", "frame_bytes"}
+    if not isinstance(values, dict) or not required <= values.keys() or values.keys() - required - {"protocol"}:
+        raise ValueError("Supply pps, seconds, frame_bytes and optionally protocol.")
+    protocol = values.get("protocol", "UDP")
+    if protocol not in ("UDP", "TCP", "ICMP"):
+        raise ValueError("Select UDP, TCP or ICMP.")
+    minimum = max(64, 14 + 20 + (20 if protocol == "TCP" else 8) + 4 + (4 if link.get("vlan") else 0))
     return {
-        "pps": integer(values, "pps", 1, 1000),
+        "protocol": protocol,
+        "pps": integer(values, "pps", 1, 1000 if protocol == "UDP" else 100),
         "seconds": integer(values, "seconds", 1, 60),
-        "frame_bytes": integer(values, "frame_bytes", 64, 1522 if link.get("vlan") else 1518),
+        "frame_bytes": integer(values, "frame_bytes", minimum, 1522 if link.get("vlan") else 1518),
     }
 
 
@@ -105,7 +111,16 @@ def run_link(server, link, run):
     if link.get("vlan"):
         packet /= api.Dot1Q(vlan=link["vlan"])
     packet /= api.IP(src=link["src_ip"], dst=link["dst_ip"])
-    packet /= api.UDP(sport=link["src_port"], dport=link["dst_port"])
+    protocol = run.get("protocol", "UDP")
+    if protocol == "UDP":
+        packet /= api.UDP(sport=link["src_port"], dport=link["dst_port"])
+    elif protocol == "TCP":
+        # Stateless forwarding check, not a TCP connection or SYN workload.
+        packet /= api.TCP(sport=link["src_port"], dport=link["dst_port"], flags="A", seq=1, ack=1)
+    elif protocol == "ICMP":
+        packet /= api.ICMP(type=8, code=0, id=1, seq=1)
+    else:
+        raise ValueError("Unsupported protocol.")
     packet /= b"\x00" * (run["frame_bytes"] - 4 - len(packet))
     stream = api.STLStream(packet=api.STLPktBuilder(pkt=packet),
                            mode=api.STLTXCont(pps=run["pps"]))
