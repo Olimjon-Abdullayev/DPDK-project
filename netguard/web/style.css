@@ -19,3 +19,18 @@ h1{font-weight:760}h2{font-weight:680}.cards article,.panel{background:#131d2d;b
 .confirm input{width:18px;height:18px;flex:none}.run-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
 #run-status{min-height:1.5em}button:disabled{opacity:.5;cursor:not-allowed}
 @media(max-width:720px){.topology,.run-grid{grid-template-columns:1fr}.topology>div:not(:last-child):after{right:auto;left:50%;top:auto;bottom:-17px;height:16px;width:0;border-top:0;border-left:2px solid #61d7b8}header{padding-bottom:16px}main{padding-top:18px}}
+
+/* V2.1: clearer state, hierarchy, reporting and portable layout. */
+nav a[aria-current="location"]{background:#21334b;color:#eafff8;border-left:3px solid #69dfbe;padding-left:7px}
+main{max-width:1760px}.panel{box-shadow:none}.cards article{min-height:136px}
+.connection{display:inline-flex;align-items:center;gap:8px;font-weight:650}
+.connection:before{content:"";width:8px;height:8px;border-radius:50%;background:#9cb0c6}
+.connection[data-state="live"]:before{background:#69dfbe}.connection[data-state="offline"]:before{background:#f38a86}.connection[data-state="connecting"]:before{background:#e8a96d}
+.chart-panel{position:relative}.chart-empty{padding:14px 16px;background:#0d1725;color:#a4b4cc;border-radius:8px;margin-top:8px}
+.run-pill{display:inline-flex;align-items:center;padding:4px 9px;background:#29374a;border-radius:99px;font-size:12px;font-weight:650}
+.run-pill[data-state="completed"]{color:#93f3ca;background:#173a32}.run-pill[data-state="running"]{color:#9cddf4;background:#183b4c}.run-pill[data-state="failed"],.run-pill[data-state="interrupted"]{color:#ffa6a6;background:#442b38}
+.report-summary,.evidence-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
+.report-summary>div,.evidence-grid article{padding:16px;background:#0b1624;border:1px solid #293e54;border-radius:10px}
+.report-summary small,.evidence-grid span{color:#9cb0c6;font-size:12px;display:block}.report-summary strong,.evidence-grid strong{display:block;font-size:24px;margin-top:6px;font-variant-numeric:tabular-nums}
+.evidence-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.evidence-grid p{margin:5px 0 0}
+@media(max-width:720px){.report-summary,.evidence-grid{grid-template-columns:1fr}.cards article{min-height:112px}nav a[aria-current="location"]{border-left:0;border-bottom:2px solid #69dfbe;padding-left:6px}.sectionhead{align-items:flex-start}}

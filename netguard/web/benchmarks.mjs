@@ -11,6 +11,10 @@ function downloadJson(data, filename) {
 export { downloadJson };
 
 export function setupBenchmarks({onLocal = () => {}} = {}) {
+  if (document.documentElement.dataset.demo === "true") {
+    document.getElementById("link-status").textContent="Public read-only demo · Install NetGuard locally to run authorized tests.";
+    return;
+  }
   const form = document.getElementById("run-form");
   const button = form.querySelector("button");
   const status = document.getElementById("run-status");
@@ -51,9 +55,14 @@ export function setupBenchmarks({onLocal = () => {}} = {}) {
       const tx = report.counters?.find(port => port.id === report.link.tx_port);
       const rx = report.counters?.find(port => port.id === report.link.rx_port);
       const row = document.createElement("tr");
+      const ratio = Number.isFinite(tx?.opackets) && tx.opackets > 0 && Number.isFinite(rx?.ipackets)
+        ? (100*rx.ipackets/tx.opackets).toFixed(1)+"%" : "—";
       const values = [new Date(report.started * 1000).toLocaleString(), report.profile ?? "default", report.status,
-        report.pps, report.seconds + " s", tx?.opackets ?? "—", rx?.ipackets ?? "—"];
-      for (const value of values) row.insertCell().textContent = value;
+        report.pps, report.seconds + " s", tx?.opackets ?? "—", rx?.ipackets ?? "—", ratio];
+      for (const [index,value] of values.entries()) {
+        const cell=row.insertCell();
+        if(index===2){const badge=document.createElement("span");badge.className="run-pill";badge.dataset.state=report.status;badge.textContent=value;cell.append(badge)}else cell.textContent=value;
+      }
       const download = document.createElement("button");
       download.type = "button";
       download.textContent = "JSON";
@@ -63,6 +72,19 @@ export function setupBenchmarks({onLocal = () => {}} = {}) {
       return row;
     }));
     table.hidden = reports.length === 0;
+    const latest=reports[0];
+    const summary=document.getElementById("last-run");
+    summary.hidden=!latest;
+    if(latest){
+      const tx=latest.counters?.find(p=>p.id===latest.link.tx_port)?.opackets;
+      const rx=latest.counters?.find(p=>p.id===latest.link.rx_port)?.ipackets;
+      const ratio=Number.isFinite(tx)&&tx>0&&Number.isFinite(rx)?(100*rx/tx).toFixed(1)+"%":"—";
+      summary.replaceChildren();
+      for(const [label,value] of [["Latest TX packets",tx??"—"],["Latest RX packets",rx??"—"],["RX/TX counter ratio",ratio]]){
+        const item=document.createElement("div");const caption=document.createElement("small");caption.textContent=label;
+        const metric=document.createElement("strong");metric.textContent=value;item.append(caption,metric);summary.append(item);
+      }
+    }
   }
 
   async function refresh() {
@@ -70,12 +92,13 @@ export function setupBenchmarks({onLocal = () => {}} = {}) {
     try {
       const response = await fetch("./api/benchmarks", { cache: "no-store", signal: AbortSignal.timeout(4000) });
       if (response.status === 404 || (response.ok && !response.headers.get("Content-Type")?.includes("application/json"))) {
+        if(local) throw new Error("Local service returned an unexpected page.");
         linkStatus.textContent = "Recorded demo · Use a local NetGuard installation to run benchmarks and save reports.";
         return;
       }
       if (!response.ok) throw new Error("The local benchmark service is unavailable.");
       const data = await response.json();
-      if (!data.local) return;
+      if (!data.local) throw new Error("Invalid local service response.");
       const { link, reports } = data;
       if (!local) { local = true; onLocal(); }
       document.getElementById("csv").hidden = false;
@@ -87,6 +110,7 @@ export function setupBenchmarks({onLocal = () => {}} = {}) {
         if (profiles[prev]) select.value = prev;
       }
       if (!link) {
+        form.hidden = true;
         linkStatus.textContent = "Start the local dashboard with a link configuration to enable benchmarks.";
         return;
       }
@@ -98,7 +122,7 @@ export function setupBenchmarks({onLocal = () => {}} = {}) {
         const latest = reports[0];
         if (latest?.status === "running") status.textContent = "Benchmark running…";
         else if (latest?.error) status.textContent = latest.error;
-        else if (latest) status.textContent = "Reports show changes in port counters during each run.";
+        else if (latest) status.textContent = "Reports show port counter deltas; RX/TX is not a per-flow loss measurement.";
         else status.textContent = "Run a benchmark to create the first report.";
       }
       timer = setTimeout(refresh, 1500);

@@ -14,4 +14,5 @@ if [[ ! -f profiles/example.json ]]; then
 fi
 echo "Ready. Edit profiles/example.json for your authorized isolated link before enabling benchmarks."
 echo "Dashboard: python3 dashboard.py --port 8001"
+echo "Automatic startup: python3 manage.py --help (see README.md)"
 echo "Username: admin; password: cat .password"

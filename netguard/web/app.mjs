@@ -15,10 +15,13 @@ function render(data,append=false){
 }
 function draw(){
   const max=Math.max(1,...history.flat());$("scale").textContent=history.length?fmt(max)+" PPS":"";
+  $("axis-mid").textContent=history.length?fmt(max/2):"";
+  $("chart-empty").hidden=history.length>0;
+  $("chart-empty").textContent=mode==="live"?"Waiting for a live sample…":"Recorded snapshot only — no historical time series.";
   for(const [id,i] of [["txline",0],["rxline",1]]){$(id).setAttribute("points",history.map((x,j)=>(40+j*660/Math.max(1,history.length-1))+","+(205-x[i]*180/max)).join(" "))}
 }
 function empty(){history=[];render({ports:[]});for(const id of ["tx","rx","errors","bps"])$(id).textContent="—";}
-function setMode(next){mode=next;epoch++;history=[];draw();$("mode").textContent=next==="live"?"Local telemetry":"Recorded benchmark";$("live").textContent=next==="live"?"Show recorded data":"Connect local telemetry";if(next==="live"){empty();$("status").textContent="Connecting…";$("chartdesc").textContent="Last 60 successful samples.";poll()}else{render(recorded);$("status").textContent="Recorded TRex measurements · not live";$("chartdesc").textContent="No recorded time series. Live sampling requires a local installation."}}
+function setMode(next){mode=next;epoch++;history=[];$("status").dataset.state=next==="live"?"connecting":"recorded";draw();$("mode").textContent=next==="live"?"Local telemetry":"Recorded benchmark";$("live").textContent=next==="live"?"Show recorded data":"Connect local telemetry";if(next==="live"){empty();$("status").textContent="Connecting…";$("chartdesc").textContent="Last 60 successful samples.";poll()}else{render(recorded);$("status").textContent="Recorded TRex measurements · not live";$("chartdesc").textContent="No recorded time series. Live sampling requires a local installation."}}
 async function poll(){
   if(mode!=="live"||busy)return;busy=true;const ticket=epoch;
   try{
@@ -27,9 +30,10 @@ async function poll(){
     const d=await response.json();
     if(ticket!==epoch||mode!=="live")return;
     if(!d.ok||!Array.isArray(d.ports)||!d.ports.length||!Number.isFinite(d.timestamp)||Math.abs(Date.now()/1000-d.timestamp)>10)throw new Error("Collector unavailable or stale");
+    $("status").dataset.state="live";
     $("status").textContent="Live · "+new Date(d.timestamp*1000).toLocaleTimeString();
     render(d,true);
-  }catch(e){if(ticket===epoch&&mode==="live"){empty();$("status").textContent="Offline · "+e.message}}
+  }catch(e){if(ticket===epoch&&mode==="live"){empty();$("status").dataset.state="offline";$("status").textContent="Offline · "+e.message}}
   finally{busy=false}
 }
 $("live").addEventListener("click",()=>setMode(mode==="live"?"recorded":"live"));
@@ -76,6 +80,12 @@ profileFile.addEventListener("change", async () => {
 });
 
 setMode("recorded");preview();
+const links=[...document.querySelectorAll("nav a")];
+function syncNav(){
+  const current=location.hash || "#overview";
+  for(const link of links){if(link.hash===current)link.setAttribute("aria-current","location");else link.removeAttribute("aria-current")}
+}
+window.addEventListener("hashchange",syncNav);syncNav();
 setupBenchmarks({ onLocal: () => {
   $("live").hidden = false;
   setMode("live");

@@ -1,4 +1,4 @@
-# NetGuard V2 — TRex network performance workspace
+# NetGuard V2.1 — TRex network performance workspace
 
 A local-first TRex STL dashboard for observing and benchmarking an independent
 DPDK, firewall, router or switch. NetGuard does not require the original ESXi
@@ -27,7 +27,7 @@ The dashboard listens only on loopback by default. Open http://127.0.0.1:8001
 on the server or, from a machine with a browser and SSH access to the server:
 
 ```bash
-ssh -N -L 8001:127.0.0.1:8001 YOUR_USER@TREX_MANAGEMENT_IP
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 8001:127.0.0.1:8001 YOUR_USER@TREX_MANAGEMENT_IP
 ```
 
 Keep SSH running and open http://127.0.0.1:8001 on the browser machine.
@@ -37,6 +37,81 @@ An alternative for controlled management LANs is explicit TLS configuration:
 Do not expose the backend or TRex RPC directly to the public Internet.
 The backend is intended for a private management environment, not a hardened
 multi-tenant Internet service. A fresh locally generated password is required.
+
+## Automatic startup (Linux with systemd)
+
+After installing TRex and confirming its dedicated interfaces work, run the following
+as your normal user on the TRex management host. For a new installation, use a
+locally edited approved profile or omit `--profile` for monitoring only.
+
+```bash
+cd ~/NetGuard/netguard
+bash install.sh
+python3 manage.py --trex-dir /opt/trex/v3.08 --profile profiles/dpdk.json
+```
+
+The first command with `manage.py` previews the generated units and checks the
+matching Python API. Substitute your TRex directory/profile. Stop any old manual
+collector and dashboard sessions (Ctrl+C in their own terminals) **only after
+any active test has completed**. Keep the TRex engine and DPDK engine running.
+Then install the services:
+
+```bash
+python3 manage.py --trex-dir /opt/trex/v3.08 --profile profiles/dpdk.json --enable
+sudo loginctl enable-linger "$USER"
+systemctl --user status netguard-collector netguard-dashboard --no-pager
+```
+
+Options: `--server` (default localhost), `--ports` (default 0 1), `--port`
+(default 8001), repeat `--profile` for approved links. The services use absolute
+paths, restart after crashes, and do not run as root. The dashboard remains
+loopback-only. The installer preserves passwords, reports, and existing profiles.
+For a headless SSH session without a user systemd bus, enable lingering and log
+in again; alternatively use the manual instructions below.
+
+```bash
+journalctl --user -u netguard-collector -u netguard-dashboard -n 50 --no-pager
+systemctl --user restart netguard-collector netguard-dashboard
+systemctl --user disable --now netguard-collector netguard-dashboard
+```
+
+The restart command is useful after upgrading; the last command is only for
+uninstalling/disabling startup. Do not restart while a benchmark is in progress.
+
+### Engine startup after reboot
+
+NetGuard deliberately does not own root-level network configuration. TRex and
+the device under test are separate services. On a fresh boot, start your existing
+TRex STL server with its known-good dedicated lab configuration and start your
+DUT using its established procedure; check link state and next-hop ARP before
+running a benchmark. TRex itself can be installed as a **separate administrator
+managed system service** after its configuration and binaries are root-owned
+and tested, for example:
+
+```ini
+[Unit]
+Description=TRex STL lab engine
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+WorkingDirectory=/opt/trex/v3.08
+ExecStart=/opt/trex/v3.08/t-rex-64 -i -c 2
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+```
+
+This is an opt-in example, not installed by NetGuard. Adapt it to your hardware,
+validate the root-owned TRex configuration and dedicated interfaces, ensure no
+other TRex process exists, then save as `/etc/systemd/system/trex-lab.service` and
+enable it using administrator privileges. Never point a root service at a
+user-writable script/binary. DPDK startup is hardware-specific; preserve the
+existing manual startup script until its privileges, PCI addresses, hugepages,
+and management-NIC separation are reviewed. Do not automatically bind unknown
+NICs or enable unsafe VFIO modes on other systems. No benchmark is scheduled on
+startup. After reboot, reconnect the browser's SSH tunnel if necessary.
 
 ## Live monitoring
 
@@ -106,13 +181,14 @@ Configure the Git-connected project on branch `netguard-web`:
 
 Only the five explicitly listed static assets are copied. Never deploy the local
 installation directory or a live collector snapshot. A Git-connected deployment
-may need to be triggered in Cloudflare. Its V2 deployment has not been verified.
+may need to be triggered in Cloudflare. Verify the deployed page shows V2.1 and
+Recorded measurements, with no local execution controls.
 
 ## Verification
 
 ```bash
 node --test test_profile.mjs
-python3 -m unittest -v test_collector test_dashboard
+python3 -m unittest -v test_collector test_dashboard test_manage
 bash build-demo.sh
 ```
 
@@ -121,10 +197,17 @@ normalization; concurrent atomic publishing; protected HTTP endpoints, host/orig
 checks, stale/missing telemetry response, profile selection and rejection of
 unknown device IDs, bounded-parameter rejection, mutually exclusive mock runs,
 SQLite persistence, failure handling, mocked TRex cleanup, and CSV download.
-The static demo build excludes runtime files.
+The static demo build excludes runtime files. Service generation tests cover
+absolute paths, multiple arguments, monitor-only mode, and input escaping.
 
-Still to verify on hardware: TRex v3.08 execution/cleanup with the actual NICs,
-live V2 browser and management tunnel, TLS deployment, end-to-end port statistics,
+Observed lab evidence, Dec 17, 2026: the user's live V2 dashboard showed about
+998 TX PPS and 501 RX PPS, while DPDK V4 measured 1,000 RX, 500 admitted, and
+500 dropped PPS, with both ARP peers resolved and zero reported TRex TX errors.
+The source was NEW; aggregate policies were detect-only. This verifies the
+observed per-source limiting path, not all policy classes or hardware platforms.
+
+Still to verify for V2.1: managed startup/reboot on the actual VMs, the optional
+root-managed engine service, responsive browser rendering, TLS deployment,
 and Cloudflare production deployment. Unit tests use a mocked TRex API, not a
 physical device. No claims of universal hardware compatibility or zero defects.
 The DPDK V4 implementation and aggregate policy accounting are separate and
