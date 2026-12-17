@@ -67,7 +67,18 @@ Options: `--server` (default localhost), `--ports` (default 0 1), `--port`
 paths, restart after crashes, and do not run as root. The dashboard remains
 loopback-only. The installer preserves passwords, reports, and existing profiles.
 For a headless SSH session without a user systemd bus, enable lingering and log
-in again; alternatively use the manual instructions below.
+in again; alternatively, if the SSH environment is missing the bus address:
+
+```bash
+sudo loginctl enable-linger "$USER"
+sudo systemctl start user@$(id -u).service
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+systemctl --user show-environment
+```
+
+Retry the installer only after that command succeeds. Alternatively use the
+manual instructions below.
 
 ```bash
 journalctl --user -u netguard-collector -u netguard-dashboard -n 50 --no-pager

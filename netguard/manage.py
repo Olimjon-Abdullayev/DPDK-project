@@ -35,7 +35,7 @@ def api_path(trex_dir):
 def unit(description, argv, path):
     return "\n".join([
         "[Unit]", "Description=" + description, "StartLimitIntervalSec=0",
-        "[Service]", "Type=simple", "WorkingDirectory=" + quote(ROOT),
+        "[Service]", "Type=simple", "WorkingDirectory=" + str(ROOT).replace("%", "%%"),
         "Environment=" + quote("PYTHONPATH=" + str(path)),
         "ExecStart=" + " ".join(quote(x) for x in argv),
         "Restart=always", "RestartSec=5", "TimeoutStopSec=90", "UMask=0077",
@@ -83,6 +83,8 @@ def main():
             (dest / name).write_text(content, encoding="utf-8")
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
         subprocess.run(["systemctl", "--user", "enable", "--now", *UNITS], check=True)
+        for name in UNITS:
+            subprocess.run(["systemctl", "--user", "is-active", "--quiet", name], check=True)
         print("Enabled NetGuard user services. Use sudo loginctl enable-linger $USER for boot without login.")
         print("TRex/DPDK engines and ARP setup are separate administrator-controlled steps.")
     except (OSError, ValueError, subprocess.SubprocessError) as e:
