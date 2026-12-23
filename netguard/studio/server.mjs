@@ -3,9 +3,10 @@ import { Resolver } from 'node:dns/promises';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { BlockList, createConnection } from 'node:net';
+import { connect as connectTls } from 'node:tls';
 import { join, resolve } from 'node:path';
 
-const kinds = ['Web', 'DNS', 'TRex', 'DPDK', 'k6', 'WAF', 'IDS', 'IPS', 'Capture'];
+const kinds = ['Web', 'DNS', 'TLS', 'TCP', 'TRex', 'DPDK', 'k6', 'WAF', 'IDS', 'IPS', 'Capture'];
 const privateNetwork = new BlockList();
 for (const [ip, bits] of [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['127.0.0.0', 8]]) {
   privateNetwork.addSubnet(ip, bits);
@@ -22,7 +23,9 @@ function number(value, label, min, max) {
 function readProfile(id, profile) {
   const name = short(profile.name) || id;
   if (profile.kind === 'Web') {
-    const url = new URL(profile.url);
+    let url;
+    try { url = new URL(profile.url); }
+    catch { throw new InputError('Enter a full HTTP or HTTPS URL.'); }
     if (!['http:', 'https:'].includes(url.protocol) || !privateNetwork.check(url.hostname)
       || url.username || url.password || url.hash) throw new InputError('Web profiles require a private or loopback IPv4 URL.');
     return { id, name, kind: 'Web', url: url.href,
@@ -39,10 +42,46 @@ function readProfile(id, profile) {
     }
     return { id, name, kind: 'DNS', server, hostname, expected };
   }
+  if (['TLS','TCP'].includes(profile.kind)) {
+    if (typeof profile.host !== 'string' || !privateNetwork.check(profile.host)) {
+      throw new InputError('Enter a private or loopback IPv4 address.');
+    }
+    const port = number(profile.port ?? 443, 'port', 1, 65535);
+    if (!Number.isInteger(port)) throw new InputError('Port must be an integer.');
+    const servername = short(profile.servername);
+    if (servername && !/^[a-z0-9][a-z0-9.-]{0,251}$/i.test(servername)) throw new InputError('Invalid certificate hostname.');
+    return { id, name, kind: profile.kind, host: profile.host, port,
+      ...(profile.kind === 'TLS' ? { servername, minDays: number(profile.minDays ?? 14, 'certificate lifetime threshold', 0, 3650) } : {}) };
+  }
   throw new InputError('Unknown profile type.');
 }
 
-async function check(profile) {
+function networkProbe(profile) {
+  return new Promise((done, reject) => {
+    const tls = profile.kind === 'TLS';
+    const options = { host: profile.host, port: profile.port };
+    const socket = tls
+      ? connectTls({ ...options, ...(profile.servername ? { servername: profile.servername } : {}) })
+      : createConnection(options);
+    const deadline = setTimeout(() => socket.destroy(Object.assign(new Error('Connection timed out.'), { code:'ETIMEDOUT' })), 2500);
+    socket.once('error', reject);
+    socket.once('close', () => clearTimeout(deadline));
+    socket.once(tls ? 'secureConnect' : 'connect', () => {
+      try {
+        if (!tls) return done({ status: 'Pass', metrics: { connected: true } });
+        const certificate = socket.getPeerCertificate();
+        const expiry = Date.parse(certificate.valid_to);
+        const daysLeft = Math.floor((expiry - Date.now()) / 86400000);
+        return done({ status: Number.isFinite(daysLeft) && daysLeft >= profile.minDays ? 'Pass' : 'Fail',
+          metrics: { verified: socket.authorized, protocol: socket.getProtocol(), subject: short(certificate.subject?.CN),
+            issuer: short(certificate.issuer?.CN), expires: certificate.valid_to, daysLeft } });
+      } catch (error) { reject(error); }
+      finally { socket.destroy(); }
+    });
+  });
+}
+
+async function check(profile, baseline = false) {
   const started = performance.now();
   try {
     if (profile.kind === 'DNS') {
@@ -52,11 +91,21 @@ async function check(profile) {
       return { status: answers.includes(profile.expected) ? 'Pass' : 'Fail',
         metrics: { answers: answers.join(', '), ms: Math.round(performance.now() - started) } };
     }
-    const response = await fetch(profile.url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(3500) });
-    await response.body?.cancel();
-    const ms = Math.round(performance.now() - started);
-    return { status: response.status === profile.status && ms <= profile.maxMs ? 'Pass' : 'Fail',
-      metrics: { statusCode: response.status, ms } };
+    if (['TLS','TCP'].includes(profile.kind)) {
+      const result = await networkProbe(profile);
+      result.metrics.ms = Math.round(performance.now() - started);
+      return result;
+    }
+    const samples = [];
+    for (let sample = 0; sample < (baseline ? 3 : 1); sample++) {
+      if (sample) await new Promise((done) => setTimeout(done, 250));
+      const one = performance.now();
+      const response = await fetch(profile.url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(2500) });
+      await response.body?.cancel();
+      samples.push({ statusCode:response.status, ms:Math.round(performance.now() - one) });
+    }
+    return { status: samples.every(({ statusCode, ms }) => statusCode === profile.status && ms <= profile.maxMs) ? 'Pass' : 'Fail',
+      metrics: baseline ? { ms:Math.max(...samples.map((sample) => sample.ms)), samples } : samples[0] };
   } catch (error) {
     return { status: 'Fail', metrics: { error: short(error.cause?.code ?? error.code ?? error.name),
       ms: Math.round(performance.now() - started) } };
@@ -131,10 +180,17 @@ function captureRequest(path, action) {
   });
 }
 
-export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, directory = resolve('studio-data'), profiles = {} } = {}) {
+export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, directory = resolve('studio-data'), profiles = {},
+  editableHosts = [], captureClients = [], telemetrySource } = {}) {
   if (!privateNetwork.check(bind)) throw new Error('Studio requires a private or loopback IPv4 bind address.');
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const configured = Object.entries(profiles).map(([id, profile]) => readProfile(id, profile));
+  const configured = Object.entries(profiles).map(([id, profile]) => ({ ...readProfile(id, profile), builtIn: true }));
+  const targetsPath = join(directory, 'targets.json');
+  let saved = JSON.parse(await readFile(targetsPath, 'utf8').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return '[]';
+  })).map((profile) => readProfile(profile.id, profile));
+  let savingTarget = false;
   const html = await readFile(new URL('./index.html', import.meta.url));
   let running = false;
   async function list() {
@@ -163,8 +219,12 @@ export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, di
     try {
       if (req.method === 'GET') {
         if (req.url === '/') return send(200, html, 'text/html; charset=utf-8');
-        if (req.url === '/api/profiles') return send(200, configured);
+        if (req.url === '/api/profiles') return send(200, [...configured, ...saved]);
+        if (req.url === '/api/target-policy') return send(200, { hosts:editableHosts });
+        if (req.url === '/api/telemetry') return send(200, await readTelemetry(telemetrySource));
         if (req.url === '/api/runs') return send(200, (await list()).slice(0, 200));
+        if (req.url === '/reports.json') return send(200, await list(), undefined,
+          { 'Content-Disposition': 'attachment; filename="netguard-runs.json"' });
         if (req.url === '/reports.csv') {
           const rows = (await list()).map((r) => [r.id, r.at, r.kind, r.target, r.source, r.status, r.reference,
             JSON.stringify(r.metrics), JSON.stringify(r.profile ?? null)]);
@@ -180,7 +240,7 @@ export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, di
           return raw ? send(200, JSON.parse(raw)) : send(404, { error: 'Run not found.' });
         }
       }
-      if (req.method === 'POST' && ['/api/check', '/api/import'].includes(req.url)) {
+      if (req.method === 'POST' && ['/api/check', '/api/import', '/api/targets'].includes(req.url)) {
         if (req.headers.origin !== `http://${host}` || req.headers['x-netguard'] !== 'studio'
           || req.headers['content-type']?.split(';')[0] !== 'application/json') {
           return send(403, { error: 'Open the Studio page to submit a run.' });
@@ -197,26 +257,60 @@ export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, di
         }
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InputError('Expected a JSON object.');
+        if (req.url === '/api/targets') {
+          if (savingTarget) return send(409, { error:'Another target change is in progress.' });
+          const existing = saved.find(({ id }) => id === body.id);
+          if (body.id && !existing) return send(404, { error:'Editable target not found.' });
+          const next = saved.filter(({ id }) => id !== body.id);
+          if (body.remove === true && !existing) throw new InputError('Select a target to remove.');
+          if (body.remove !== true) {
+            if (next.length >= 30) throw new InputError('The 30-target limit has been reached.');
+            const profile = readProfile(existing?.id ?? randomUUID(), body);
+            const host = profile.url ? new URL(profile.url).hostname : profile.server ?? profile.host;
+            if (!editableHosts.includes(host)) throw new InputError('Choose a lab address approved by the server operator.');
+            next.push(profile);
+          }
+          savingTarget = true;
+          try {
+            const temp = join(directory, 'targets-' + randomUUID() + '.tmp');
+            await writeFile(temp, JSON.stringify(next), { flag:'wx', mode:0o600 });
+            await rename(temp, targetsPath);
+            saved = next;
+            return send(200, [...configured, ...saved]);
+          } finally { savingTarget = false; }
+        }
         if (req.url === '/api/import') return send(201, await save(imported(body)));
-        const profile = configured.find(({ id }) => id === body.id);
+        const profile = [...configured, ...saved].find(({ id }) => id === body.id);
         if (!profile) throw new InputError('Select a saved profile.');
         if (running) return send(409, { error: 'A health check is already running.' });
         running = true;
         try {
-          const outcome = await check(profile);
-          return send(201, await save({ kind: profile.kind, target: profile.name, source: 'Live', profile, ...outcome }));
+          const outcome = await check(profile, body.baseline === true);
+          const { builtIn, ...snapshot } = profile;
+          return send(201, await save({ kind:profile.kind, target:profile.name, source:'Live', profile:snapshot, ...outcome }));
         } finally {
           running = false;
         }
       }
-      const liveAction = { '/api/live-capture': 'status', '/api/live-capture/start': 'start', '/api/live-capture/stop': 'stop' }[req.url];
-      if (liveAction && req.method === (liveAction === 'status' ? 'GET' : 'POST')) {
-        if (liveAction !== 'status' && (req.headers.origin !== `http://${host}` || req.headers['x-netguard'] !== 'studio')) {
+      const liveAction = new Map([['/api/live-capture','status'],['/api/live-capture/start','start'],
+        ['/api/live-capture/pause','pause'],['/api/live-capture/resume','resume'],['/api/live-capture/stop','stop'],
+        ['/live-capture.pcap','export']]).get(req.url);
+      if (liveAction && req.method === (['status','export'].includes(liveAction) ? 'GET' : 'POST')) {
+        if (captureClients.length && !captureClients.includes(req.socket.remoteAddress)) {
+          return send(403, { error:'Live capture is limited to approved lab workstations.' });
+        }
+        if (!['status','export'].includes(liveAction) && (req.headers.origin !== `http://${host}` || req.headers['x-netguard'] !== 'studio')) {
           return send(403, { error: 'Open the Studio page to control live capture.' });
         }
         if (!captureSocket) return send(503, { error: 'Live capture is disabled on this Studio server.' });
         try {
-          return send(200, await captureRequest(captureSocket, liveAction));
+          const response = await captureRequest(captureSocket, liveAction);
+          if (liveAction === 'export') {
+            if (!response.count) return send(404, { error:'Capture some packets before exporting.' });
+            return send(200, Buffer.from(response.pcap, 'base64'), 'application/vnd.tcpdump.pcap',
+              { 'Content-Disposition':'attachment; filename="netguard-live-headers.pcap"' });
+          }
+          return send(200, response);
         } catch {
           return send(503, { error: 'The live capture service is unavailable.' });
         }
@@ -236,10 +330,47 @@ export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, di
   return server;
 }
 
+async function readTelemetry(source) {
+  if (!source) return { configured:false, ports:[] };
+  try {
+    let input;
+    if (source.startsWith('http://')) {
+      const url = new URL(source);
+      if (!privateNetwork.check(url.hostname) || url.username || url.password) throw new Error('Invalid feed');
+      const response = await fetch(url, { redirect:'error', signal:AbortSignal.timeout(1200) });
+      if (!response.ok || !response.body) throw new Error('Unavailable feed');
+      const chunks = [];
+      let bytes = 0;
+      for await (const chunk of response.body) {
+        bytes += chunk.length;
+        if (bytes > 64 * 1024) throw new Error('Oversized feed');
+        chunks.push(chunk);
+      }
+      input = Buffer.concat(chunks).toString('utf8');
+    } else {
+      const contents = await readFile(source);
+      if (contents.length > 64 * 1024) throw new Error('Oversized feed');
+      input = contents.toString('utf8');
+    }
+    const value = JSON.parse(input);
+    if (!Number.isFinite(value.timestamp) || !Array.isArray(value.ports)) throw new Error('Invalid feed');
+    const fields = ['tx_pps','rx_pps','opackets','ipackets','oerrors','ierrors','tx_bps','rx_bps'];
+    const ports = value.ports.slice(0, 16).filter((row) => Number.isSafeInteger(row?.id)).map((row) => ({
+      id:row.id, ...Object.fromEntries(fields.map((field) => [field,
+        Number.isFinite(row[field]) && row[field] >= 0 ? row[field] : null]))
+    }));
+    const age = Date.now() / 1000 - value.timestamp;
+    return { configured:true, ok:value.ok === true, stale:age > 15 || age < -15, timestamp:value.timestamp, ports };
+  } catch { return { configured:true, ok:false, ports:[] }; }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
   const profiles = process.env.NETGUARD_PROFILES
     ? JSON.parse(await readFile(process.env.NETGUARD_PROFILES, 'utf8')) : {};
   const server = await start({ profiles, port: Number(process.env.NETGUARD_PORT ?? 8090),
-    bind: process.env.NETGUARD_BIND, captureSocket: process.env.NETGUARD_CAPTURE_SOCKET });
+    bind: process.env.NETGUARD_BIND, captureSocket: process.env.NETGUARD_CAPTURE_SOCKET,
+    editableHosts: (process.env.NETGUARD_EDITABLE_HOSTS ?? '').split(',').map((host) => host.trim()).filter(Boolean),
+    captureClients: (process.env.NETGUARD_CAPTURE_CLIENTS ?? '').split(',').map((host) => host.trim()).filter(Boolean),
+    telemetrySource: process.env.NETGUARD_TELEMETRY });
   console.log(`NetGuard Studio at http://${server.address().address}:${server.address().port}`);
 }
