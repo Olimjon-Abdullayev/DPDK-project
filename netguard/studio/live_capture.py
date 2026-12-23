@@ -199,7 +199,7 @@ def main():
     address = str(ipaddress.IPv4Address(args.address))
     os.umask(0o077)
     args.socket.unlink(missing_ok=True)
-    with socketserver.ThreadingUnixStreamServer(args.socket, Handler) as server:
+    with socketserver.ThreadingUnixStreamServer(str(args.socket), Handler) as server:
         server.daemon_threads = True
         server.capture = Capture(args.interface, address)
         server.serve_forever()
