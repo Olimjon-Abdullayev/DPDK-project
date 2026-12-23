@@ -32,9 +32,11 @@ HTTPS uses the VM's trusted CA configuration and requires a certificate valid fo
 | k6 | A JSON summary with `http_reqs`, `http_req_duration`, and `http_req_failed` metrics. |
 | IDS | A Suricata EVE alert with `expected` set to `alert`, or a normalized event with `expected`, `observed` and `eventId`. |
 | IPS and WAF | A normalized event such as `{"expected":"block","observed":"block","eventId":"case-014"}`. IPS also accepts a Suricata EVE alert with an explicit verdict. Use a real audit or inline record for the observed decision. |
-| Packet Explorer | An offline summary with `packets`, optional `protocol`, and optional redacted `summary`. |
+| Packet Explorer | Open a Wireshark `.pcap` or `.pcapng` file directly, or import an offline JSON summary with `packets`, optional `protocol`, and optional redacted `summary`. |
 
 The import form accepts individual JSON records. Keep raw packet payloads and request bodies in your existing tools. Missing confirmed verdicts appear as **Needs review**. CSV includes all runs. Open a run and use **Print / Save PDF** to produce a single-run PDF through the browser.
+
+Capture files are decoded locally in the browser and stay in the tab. Choose a file under **Packet Explorer**, filter the packet table, then select a packet number for addresses, layers, captured length and a hex preview. Each file is limited to 64 MiB or 100,000 packets. The preview displays up to 1,024 captured bytes per packet.
 
 ## Lab roles
 
