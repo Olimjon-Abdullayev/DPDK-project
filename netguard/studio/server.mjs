@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { Resolver } from 'node:dns/promises';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
-import { BlockList } from 'node:net';
+import { BlockList, createConnection } from 'node:net';
 import { join, resolve } from 'node:path';
 
 const kinds = ['Web', 'DNS', 'TRex', 'DPDK', 'k6', 'WAF', 'IDS', 'IPS', 'Capture'];
@@ -111,7 +111,28 @@ const csvCell = (value) => {
   return '"' + (/^[\s]*[=+@-]|^[\t\r\n]/.test(cell) ? "'" : '') + cell.replaceAll('"', '""') + '"';
 };
 
-export async function start({ port = 8090, directory = resolve('studio-data'), profiles = {} } = {}) {
+function captureRequest(path, action) {
+  return new Promise((done, reject) => {
+    const socket = createConnection(path);
+    const chunks = [];
+    let bytes = 0;
+    socket.setTimeout(2500, () => socket.destroy(new Error('Capture service timed out.')));
+    socket.on('connect', () => socket.write(action + '\n'));
+    socket.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > 512 * 1024) socket.destroy(new Error('Capture response exceeded its limit.'));
+      else chunks.push(chunk);
+    });
+    socket.on('error', reject);
+    socket.on('end', () => {
+      try { done(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch (error) { reject(error); }
+    });
+  });
+}
+
+export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, directory = resolve('studio-data'), profiles = {} } = {}) {
+  if (!privateNetwork.check(bind)) throw new Error('Studio requires a private or loopback IPv4 bind address.');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const configured = Object.entries(profiles).map(([id, profile]) => readProfile(id, profile));
   const html = await readFile(new URL('./index.html', import.meta.url));
@@ -136,9 +157,9 @@ export async function start({ port = 8090, directory = resolve('studio-data'), p
       res.end(type.startsWith('application/json') ? JSON.stringify(payload) : payload);
     };
     const host = req.headers.host;
-    if (![`localhost:${server.address().port}`, `127.0.0.1:${server.address().port}`].includes(host)) {
-      return send(403, { error: 'Open Studio on localhost.' });
-    }
+    const address = server.address();
+    const allowedHosts = address.address === '127.0.0.1' ? ['localhost', address.address] : [address.address];
+    if (!allowedHosts.some((name) => host === `${name}:${address.port}`)) return send(403, { error: 'Open Studio at its configured address.' });
     try {
       if (req.method === 'GET') {
         if (req.url === '/') return send(200, html, 'text/html; charset=utf-8');
@@ -188,6 +209,18 @@ export async function start({ port = 8090, directory = resolve('studio-data'), p
           running = false;
         }
       }
+      const liveAction = { '/api/live-capture': 'status', '/api/live-capture/start': 'start', '/api/live-capture/stop': 'stop' }[req.url];
+      if (liveAction && req.method === (liveAction === 'status' ? 'GET' : 'POST')) {
+        if (liveAction !== 'status' && (req.headers.origin !== `http://${host}` || req.headers['x-netguard'] !== 'studio')) {
+          return send(403, { error: 'Open the Studio page to control live capture.' });
+        }
+        if (!captureSocket) return send(503, { error: 'Live capture is disabled on this Studio server.' });
+        try {
+          return send(200, await captureRequest(captureSocket, liveAction));
+        } catch {
+          return send(503, { error: 'The live capture service is unavailable.' });
+        }
+      }
       return send(404, { error: 'Page not found.' });
     } catch (error) {
       if (error instanceof InputError || error instanceof SyntaxError) return send(400, { error: error.message });
@@ -198,7 +231,7 @@ export async function start({ port = 8090, directory = resolve('studio-data'), p
   server.requestTimeout = 10000;
   await new Promise((done, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', done);
+    server.listen(port, bind, done);
   });
   return server;
 }
@@ -206,6 +239,7 @@ export async function start({ port = 8090, directory = resolve('studio-data'), p
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
   const profiles = process.env.NETGUARD_PROFILES
     ? JSON.parse(await readFile(process.env.NETGUARD_PROFILES, 'utf8')) : {};
-  const server = await start({ profiles, port: Number(process.env.NETGUARD_PORT ?? 8090) });
-  console.log(`NetGuard Studio at http://127.0.0.1:${server.address().port}`);
+  const server = await start({ profiles, port: Number(process.env.NETGUARD_PORT ?? 8090),
+    bind: process.env.NETGUARD_BIND, captureSocket: process.env.NETGUARD_CAPTURE_SOCKET });
+  console.log(`NetGuard Studio at http://${server.address().address}:${server.address().port}`);
 }
