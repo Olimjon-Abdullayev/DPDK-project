@@ -1,0 +1,9 @@
+{
+  "dpdk-server-http": {
+    "kind": "Web",
+    "name": "DPDK server HTTP",
+    "url": "http://127.0.0.1:8000/",
+    "status": 200,
+    "maxMs": 1000
+  }
+}
