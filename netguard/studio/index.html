@@ -12,8 +12,9 @@ h1{font-size:clamp(27px,4vw,45px);letter-spacing:-.05em;line-height:1.12;margin:
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:20px}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:19px;min-width:0}.stat strong{font-size:31px;display:block}.columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-bottom:20px}
 button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;border-radius:8px;padding:8px 12px;color:var(--fg);background:#0e1621}button,a.button{cursor:pointer;text-decoration:none;display:inline-block}button:hover,a.button:hover{border-color:var(--mint)}button.primary{background:var(--mint);border-color:var(--mint);color:#10211d;font-weight:700}button:disabled{opacity:.6;cursor:wait}label{display:grid;gap:5px;margin-bottom:12px}textarea{min-height:92px;resize:vertical;font-family:monospace}input,select,textarea{width:100%}
 .table{overflow:auto}table{border-collapse:collapse;width:100%;min-width:630px;text-align:left}th,td{padding:11px 9px;border-bottom:1px solid var(--line)}th,dt{color:var(--muted);font-size:13px}td a{color:var(--blue)}dd{margin:0;overflow-wrap:anywhere}dl{display:grid;grid-template-columns:135px 1fr;gap:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere}#notice{min-height:24px;color:var(--mint);margin-bottom:10px}[hidden]{display:none!important}
+.capture{margin-bottom:20px}.capture-tools{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin:14px 0}.capture-tools label{margin:0;flex:1;min-width:180px}.capture-tools button:disabled{cursor:default}.capture-row{font-family:monospace;font-size:13px}.capture-row[aria-selected=true]{background:#1c3140}.packet-details{margin-top:18px}.packet-bytes{max-height:19rem;overflow:auto;white-space:pre;font:12px/1.6 monospace}
 @media(max-width:800px){body{display:block}aside{padding:16px 20px;border-right:0;border-bottom:1px solid var(--line)}nav{display:flex;flex-wrap:wrap;margin-top:12px}main{padding:25px 16px}.columns{grid-template-columns:1fr}}@media(max-width:430px){header{display:block}.stats{gap:6px}.stat{padding:9px}}
-@media print{body{display:block;color:#000;background:white}aside,header a,#notice,.columns,.stats,#history{display:none!important}.card{background:white;color:#000;border:0}small,p,dt{color:#333}button{display:none!important}}
+@media print{body{display:block;color:#000;background:white}aside,header a,#notice,.columns,.stats,#history,.capture{display:none!important}.card{background:white;color:#000;border:0}small,p,dt{color:#333}button{display:none!important}}
 </style>
 <aside>
   <div class="brand">NetGuard <span>Studio</span></div>
@@ -30,6 +31,25 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
     <div class="card stat"><small>Failed or needs review</small><strong id="review">0</strong></div>
   </div>
   <p id="notice" role="status"></p>
+  <section class="card capture" id="capture" hidden aria-labelledby="capture-title">
+    <h2 id="capture-title">Open capture</h2>
+    <label>Wireshark capture<input type="file" id="capture-file" accept=".pcap,.pcapng,application/vnd.tcpdump.pcap"></label>
+    <p>Files stay in this tab. Up to 64 MiB and 100,000 packets per capture.</p>
+    <p id="capture-status" role="status"></p>
+    <div id="capture-results" hidden>
+      <div class="capture-tools">
+        <label>Filter packets<input type="search" id="capture-filter" placeholder="Packet number, IP, protocol or port"></label>
+        <button type="button" id="capture-prev">Previous</button>
+        <button type="button" id="capture-next">Next</button>
+      </div>
+      <p id="capture-count" aria-live="polite"></p>
+      <div class="table"><table>
+        <thead><tr><th scope="col">Packet</th><th scope="col">Time (s)</th><th scope="col">Source</th><th scope="col">Destination</th><th scope="col">Protocol</th><th scope="col">Wire bytes</th></tr></thead>
+        <tbody id="capture-rows"></tbody>
+      </table></div>
+      <div id="packet-details" class="packet-details" hidden></div>
+    </div>
+  </section>
   <div class="columns">
     <form class="card" id="check">
       <h2>Service health check</h2>
@@ -53,6 +73,169 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
     <p id="empty" hidden>No runs in this view.</p>
   </section>
 </main>
+<script id="capture-parser">
+const captureLimits = { bytes: 64 * 1024 * 1024, packets: 100000, page: 100, preview: 1024 };
+const captureLinkNames = {
+  0:'Loopback (NULL)', 1:'Ethernet', 101:'Raw IP', 108:'Loopback (LOOP)',
+  113:'Linux cooked v1', 228:'Raw IPv4', 229:'Raw IPv6', 276:'Linux cooked v2'
+};
+
+function readCapture(buffer) {
+  if (buffer.byteLength > captureLimits.bytes) throw Error('Capture exceeds 64 MiB.');
+  if (buffer.byteLength < 4) throw Error('Capture is incomplete or unrecognized.');
+  const view = new DataView(buffer);
+  const packets = [];
+  let firstTime;
+  function add(offset, captured, length, link, time, limited) {
+    if (captured > limited || captured > length) throw Error('A packet length exceeds its record.');
+    if (packets.length >= captureLimits.packets) throw Error('Capture exceeds 100,000 packets.');
+    if (time !== null && firstTime === undefined) firstTime = time;
+    const decoded = readPacket(view, offset, captured, link);
+    packets.push({ number: packets.length + 1, time: time === null ? null : time - firstTime,
+      captured, length, offset, link, ...decoded });
+  }
+  const magic = view.getUint32(0);
+  if (magic === 0x0a0d0d0a) {
+    let little = true;
+    let interfaces = [];
+    function u16(at) { return view.getUint16(at, little); }
+    function u32(at) { return view.getUint32(at, little); }
+    function options(start, end, iface) {
+      for (let p = start; p < end;) {
+        if (end - p < 4) throw Error('Incomplete PCAPNG interface option.');
+        const code = u16(p), size = u16(p + 2);
+        p += 4;
+        const next = p + Math.ceil(size / 4) * 4;
+        if (next > end) throw Error('A PCAPNG option exceeds its block.');
+        if (code === 0) break;
+        if (code === 9 && size === 1) {
+          const resolution = view.getUint8(p);
+          iface.unit = resolution & 128 ? 2 ** -(resolution & 127) : 10 ** -resolution;
+        }
+        if (code === 14 && size === 8) iface.offset = Number(view.getBigInt64(p, little));
+        p = next;
+      }
+    }
+    for (let at = 0; at < view.byteLength;) {
+      if (view.byteLength - at < 12) throw Error('Incomplete PCAPNG block.');
+      if (view.getUint32(at) === magic) {
+        const order = view.getUint32(at + 8);
+        if (order !== 0x1a2b3c4d && order !== 0x4d3c2b1a) throw Error('Invalid PCAPNG byte order.');
+        little = order === 0x4d3c2b1a;
+      }
+      const kind = u32(at), size = u32(at + 4), end = at + size;
+      if (size < 12 || size % 4 || end > view.byteLength || u32(end - 4) !== size) {
+        throw Error('Invalid or incomplete PCAPNG block.');
+      }
+      if (kind === magic) {
+        if (size < 28 || u16(at + 12) !== 1) throw Error('Unsupported PCAPNG section.');
+        interfaces = [];
+      } else if (kind === 1) {
+        if (size < 20) throw Error('Incomplete PCAPNG interface.');
+        const iface = { link: u16(at + 8), snap: u32(at + 12), unit: 1e-6, offset: 0 };
+        options(at + 16, end - 4, iface);
+        interfaces.push(iface);
+      } else if (kind === 6 || kind === 2) {
+        if (size < 32) throw Error('Incomplete PCAPNG packet.');
+        const iface = interfaces[kind === 6 ? u32(at + 8) : u16(at + 8)];
+        if (!iface) throw Error('A PCAPNG packet references a missing interface.');
+        const captured = u32(at + 20), available = end - 4 - (at + 28);
+        if (Math.ceil(captured / 4) * 4 > available) throw Error('Incomplete PCAPNG packet data.');
+        const ticks = u32(at + 12) * 4294967296 + u32(at + 16);
+        add(at + 28, captured, u32(at + 24), iface.link, ticks * iface.unit + iface.offset,
+          iface.snap ? Math.min(iface.snap, available) : available);
+      } else if (kind === 3) {
+        const iface = interfaces[0];
+        if (size < 16 || !iface) throw Error('Incomplete PCAPNG simple packet or missing interface.');
+        const length = u32(at + 8), captured = iface.snap ? Math.min(iface.snap, length) : length;
+        if (Math.ceil(captured / 4) * 4 > size - 16) throw Error('Incomplete PCAPNG simple packet data.');
+        add(at + 12, captured, length, iface.link, null, size - 16);
+      }
+      at = end;
+    }
+    return { format: 'PCAPNG', packets, buffer };
+  }
+  const little = magic === 0xd4c3b2a1 || magic === 0x4d3cb2a1;
+  const nanoseconds = magic === 0xa1b23c4d || magic === 0x4d3cb2a1;
+  if (!little && !nanoseconds && magic !== 0xa1b2c3d4) throw Error('Choose a valid PCAP or PCAPNG capture.');
+  if (view.byteLength < 24 || view.getUint16(4, little) !== 2 || view.getUint16(6, little) !== 4) {
+    throw Error('Unsupported or incomplete PCAP header.');
+  }
+  const link = view.getUint16(little ? 20 : 22, little);
+  const snapshot = view.getUint32(16, little);
+  const divisor = nanoseconds ? 1e9 : 1e6;
+  for (let at = 24; at < view.byteLength;) {
+    if (view.byteLength - at < 16) throw Error('Incomplete PCAP packet header.');
+    const fraction = view.getUint32(at + 4, little), captured = view.getUint32(at + 8, little);
+    if (fraction >= divisor) throw Error('Invalid PCAP timestamp.');
+    add(at + 16, captured, view.getUint32(at + 12, little), link,
+      view.getUint32(at, little) + fraction / divisor, Math.min(snapshot || view.byteLength, view.byteLength - at - 16));
+    at += 16 + captured;
+  }
+  return { format: 'PCAP', packets, buffer };
+}
+
+function readPacket(view, start, length, link) {
+  const end = start + length;
+  const b = (at) => view.getUint8(at);
+  const u16 = (at) => view.getUint16(at);
+  const ipv4 = (at) => Array.from({ length: 4 }, (_, i) => b(at + i)).join('.');
+  const ipv6 = (at) => Array.from({ length: 8 }, (_, i) => u16(at + i * 2).toString(16)).join(':');
+  const mac = (at) => Array.from({ length: 6 }, (_, i) => b(at + i).toString(16).padStart(2, '0')).join(':');
+  const row = { source: '', destination: '', protocol: captureLinkNames[link] || 'Link type ' + link };
+  let at = start, type;
+  if (link === 1 && length >= 14) {
+    row.destination = mac(at); row.source = mac(at + 6);
+    type = u16(at + 12); at += 14;
+    while ([0x8100, 0x88a8, 0x9100].includes(type) && at + 4 <= end) {
+      (row.vlans ??= []).push(u16(at) & 0xfff);
+      type = u16(at + 2); at += 4;
+    }
+  } else if (link === 113 && length >= 16) {
+    type = u16(at + 14); at += 16;
+  } else if (link === 276 && length >= 20) {
+    type = u16(at); at += 20;
+  } else if ([0, 108, 101, 228, 229].includes(link)) {
+    at += link === 0 || link === 108 ? 4 : 0;
+    if (at < end) type = b(at) >> 4 === 4 ? 0x800 : b(at) >> 4 === 6 ? 0x86dd : undefined;
+  }
+  let transport, packetEnd = end;
+  if (type === 0x800 && at + 20 <= end && b(at) >> 4 === 4) {
+    const ihl = (b(at) & 15) * 4, total = u16(at + 2);
+    row.protocol = 'IPv4'; row.network = 'IPv4'; row.source = ipv4(at + 12); row.destination = ipv4(at + 16);
+    if (ihl < 20 || total < ihl || (u16(at + 6) & 0x1fff)) return row;
+    packetEnd = Math.min(end, at + total);
+    transport = b(at + 9); at += ihl;
+  } else if (type === 0x86dd && at + 40 <= end && b(at) >> 4 === 6) {
+    row.protocol = 'IPv6'; row.network = 'IPv6'; row.source = ipv6(at + 8); row.destination = ipv6(at + 24);
+    const payload = u16(at + 4);
+    if (payload) packetEnd = Math.min(end, at + 40 + payload);
+    transport = b(at + 6); at += 40;
+    while ([0, 43, 44, 51, 60, 135].includes(transport)) {
+      if (at + 2 > packetEnd) return row;
+      const extent = transport === 44 ? 8 : transport === 51 ? (b(at + 1) + 2) * 4 : (b(at + 1) + 1) * 8;
+      if (at + extent > packetEnd || (transport === 44 && (u16(at + 2) & 0xfff8))) return row;
+      transport = b(at); at += extent;
+    }
+  } else if (type === 0x806) {
+    row.protocol = 'ARP';
+    if (at + 28 <= end && u16(at + 2) === 0x800 && b(at + 4) === 6 && b(at + 5) === 4) {
+      row.source = ipv4(at + 14); row.destination = ipv4(at + 24);
+    }
+  }
+  if (transport !== undefined) {
+    row.transport = { 1:'ICMP', 6:'TCP', 17:'UDP', 50:'ESP', 58:'ICMPv6', 132:'SCTP' }[transport] || 'IP ' + transport;
+    row.protocol = row.transport;
+    if ([6, 17, 132].includes(transport) && at + 4 <= packetEnd) {
+      row.sourcePort = u16(at); row.destinationPort = u16(at + 2);
+      const ports = [row.sourcePort, row.destinationPort];
+      if ([6, 17].includes(transport) && ports.includes(53)) row.protocol = 'DNS';
+      if (transport === 17 && ports.includes(5353)) row.protocol = 'mDNS';
+    }
+  }
+  return row;
+}
+</script>
 <script>
 const $ = (id) => document.getElementById(id);
 const sections = {
@@ -87,12 +270,13 @@ function render() {
   const modules = sections[section];
   const shown = modules.length ? runs.filter((run) => modules.includes(run.kind)) : runs;
   $('title').textContent = section;
-  $('description').textContent = section === 'Packet Explorer' ? 'Review imported offline capture summaries.' :
+  $('description').textContent = section === 'Packet Explorer' ? 'Inspect offline captures and review imported summaries.' :
     'Service checks, telemetry and security evidence.';
   $('count').textContent = shown.length;
   $('pass').textContent = shown.filter((run) => run.status === 'Pass').length;
   $('review').textContent = shown.filter((run) => ['Fail','Needs review'].includes(run.status)).length;
   $('check').hidden = !['Overview','Web & DNS'].includes(section);
+  $('capture').hidden = section !== 'Packet Explorer';
   const kinds = modules.length ? options.filter((kind) => modules.includes(kind)) : options;
   $('import').hidden = !kinds.length || section === 'Reports';
   $('kind').replaceChildren(...kinds.map((kind) => new Option(kind,kind)));
@@ -155,6 +339,100 @@ $('import').addEventListener('submit',(event) => {
     submit('/api/import',{kind:$('kind').value,name:$('target').value,reference:$('reference').value,evidence},event.submitter);
   } catch { $('notice').textContent = 'Enter valid JSON evidence.'; }
 });
+let currentCapture, packetMatches = [], packetPage = 0, selectedPacket, captureVersion = 0;
+function displayEndpoint(address, port) {
+  if (port === undefined) return address || '—';
+  return (address.includes(':') ? '[' + address + ']' : address) + ':' + port;
+}
+function showPacket(packet) {
+  selectedPacket = packet;
+  for (const row of $('capture-rows').children) row.setAttribute('aria-selected', row.dataset.number === String(packet.number));
+  const details = $('packet-details');
+  details.replaceChildren();
+  el('h2', 'Packet ' + packet.number, details);
+  const info = el('dl', '', details);
+  for (const [label, value] of Object.entries({
+    Source: displayEndpoint(packet.source,packet.sourcePort), Destination: displayEndpoint(packet.destination,packet.destinationPort),
+    Link: captureLinkNames[packet.link] || 'Link type ' + packet.link, Network: packet.network, Transport: packet.transport,
+    Protocol: packet.protocol, VLAN: packet.vlans?.join(', '), Captured: packet.captured + ' bytes', 'On wire': packet.length + ' bytes'
+  })) {
+    if (!value) continue;
+    el('dt', label, info); el('dd', value, info);
+  }
+  const bytes = new Uint8Array(currentCapture.buffer, packet.offset, Math.min(packet.captured,captureLimits.preview));
+  el('p', bytes.length === packet.captured ? 'Captured bytes' : 'First ' + bytes.length + ' captured bytes', details);
+  const lines = [];
+  for (let at = 0; at < bytes.length; at += 16) {
+    const chunk = Array.from(bytes.subarray(at,at + 16));
+    lines.push(at.toString(16).padStart(4,'0') + '  ' +
+      chunk.map((byte) => byte.toString(16).padStart(2,'0')).join(' ').padEnd(47) + '  ' +
+      chunk.map((byte) => byte >= 32 && byte <= 126 ? String.fromCharCode(byte) : '.').join(''));
+  }
+  el('pre', lines.join('\n') || 'No bytes captured.', details).className = 'packet-bytes';
+  details.hidden = false;
+}
+function showPackets() {
+  const offset = packetPage * captureLimits.page;
+  const rows = packetMatches.slice(offset,offset + captureLimits.page);
+  $('capture-count').textContent = rows.length
+    ? (offset + 1) + '–' + (offset + rows.length) + ' of ' + packetMatches.length.toLocaleString() + ' matching packets'
+    : 'No matching packets.';
+  $('capture-prev').disabled = packetPage === 0;
+  $('capture-next').disabled = offset + rows.length >= packetMatches.length;
+  $('capture-rows').replaceChildren();
+  $('packet-details').hidden = !rows.includes(selectedPacket);
+  for (const packet of rows) {
+    const row = el('tr','',$('capture-rows'));
+    row.className = 'capture-row';
+    row.dataset.number = packet.number;
+    row.setAttribute('aria-selected', packet === selectedPacket);
+    const button = el('button',String(packet.number),el('td','',row));
+    button.type = 'button';
+    button.addEventListener('click', () => showPacket(packet));
+    for (const value of [
+      packet.time === null ? '—' : packet.time.toFixed(6), displayEndpoint(packet.source, packet.sourcePort),
+      displayEndpoint(packet.destination, packet.destinationPort), packet.protocol, packet.length
+    ]) el('td',value,row);
+  }
+}
+function filterPackets() {
+  const words = $('capture-filter').value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  packetMatches = currentCapture.packets.filter((p) => {
+    if (!words.length) return true;
+    const fields = [p.number,p.source,p.destination,p.sourcePort,p.destinationPort,p.protocol,p.transport,p.network]
+      .filter((field) => field !== undefined).join(' ').toLowerCase();
+    return words.every((word) => fields.includes(word));
+  });
+  packetPage = 0;
+  showPackets();
+}
+$('capture-file').addEventListener('change', async () => {
+  const version = ++captureVersion, file = $('capture-file').files[0];
+  currentCapture = undefined;
+  packetMatches = [];
+  selectedPacket = undefined;
+  $('capture-results').hidden = true;
+  $('packet-details').replaceChildren();
+  $('capture-rows').replaceChildren();
+  $('capture-status').textContent = file ? 'Reading capture…' : '';
+  if (!file) return;
+  try {
+    if (file.size > captureLimits.bytes) throw Error('Capture exceeds 64 MiB.');
+    const contents = await file.arrayBuffer();
+    if (version !== captureVersion) return;
+    currentCapture = readCapture(contents);
+    $('capture-status').textContent = file.name + ' · ' + currentCapture.format + ' · ' +
+      currentCapture.packets.length.toLocaleString() + ' packets';
+    $('capture-filter').value = '';
+    filterPackets();
+    $('capture-results').hidden = false;
+  } catch (error) {
+    if (version === captureVersion) $('capture-status').textContent = error.message;
+  }
+});
+$('capture-filter').addEventListener('input',filterPackets);
+$('capture-prev').addEventListener('click',() => { packetPage--; showPackets(); });
+$('capture-next').addEventListener('click',() => { packetPage++; showPackets(); });
 window.addEventListener('hashchange',() => showDetail().catch((error) => $('notice').textContent = error.message));
 Promise.all([api('/api/runs'),api('/api/profiles')]).then(([results,saved]) => {
   runs = results; profiles = saved;
