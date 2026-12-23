@@ -13,8 +13,10 @@ h1{font-size:clamp(27px,4vw,45px);letter-spacing:-.05em;line-height:1.12;margin:
 button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;border-radius:8px;padding:8px 12px;color:var(--fg);background:#0e1621}button,a.button{cursor:pointer;text-decoration:none;display:inline-block}button:hover,a.button:hover{border-color:var(--mint)}button.primary{background:var(--mint);border-color:var(--mint);color:#10211d;font-weight:700}button:disabled{opacity:.6;cursor:wait}label{display:grid;gap:5px;margin-bottom:12px}textarea{min-height:92px;resize:vertical;font-family:monospace}input,select,textarea{width:100%}
 .table{overflow:auto}table{border-collapse:collapse;width:100%;min-width:630px;text-align:left}th,td{padding:11px 9px;border-bottom:1px solid var(--line)}th,dt{color:var(--muted);font-size:13px}td a{color:var(--blue)}dd{margin:0;overflow-wrap:anywhere}dl{display:grid;grid-template-columns:135px 1fr;gap:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere}#notice{min-height:24px;color:var(--mint);margin-bottom:10px}[hidden]{display:none!important}
 .capture{margin-bottom:20px}.capture-tools{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin:14px 0}.capture-tools label{margin:0;flex:1;min-width:180px}.capture-tools button:disabled{cursor:default}.capture-row{font-family:monospace;font-size:13px}.capture-row[aria-selected=true]{background:#1c3140}.packet-details{margin-top:18px}.packet-bytes{max-height:19rem;overflow:auto;white-space:pre;font:12px/1.6 monospace}
+.actions{display:flex;flex-wrap:wrap;gap:8px}.muted{color:var(--muted)}.chart{display:block;width:100%;height:160px;margin:12px 0}.detail-controls{margin-bottom:12px}details summary{cursor:pointer;color:var(--blue)}#targets{margin-top:12px}
+#live-results .table{max-height:440px}
 @media(max-width:800px){body{display:block}aside{padding:16px 20px;border-right:0;border-bottom:1px solid var(--line)}nav{display:flex;flex-wrap:wrap;margin-top:12px}main{padding:25px 16px}.columns{grid-template-columns:1fr}}@media(max-width:430px){header{display:block}.stats{gap:6px}.stat{padding:9px}}
-@media print{body{display:block;color:#000;background:white}aside,header a,#notice,.columns,.stats,#history,.capture{display:none!important}.card{background:white;color:#000;border:0}small,p,dt{color:#333}button{display:none!important}}
+@media print{body{display:block;color:#000;background:white}aside,header a,#notice,.columns,.stats,.capture,.detail-controls{display:none!important}.card{background:white;color:#000;border:0}small,p,dt{color:#333}button{display:none!important}body:has(#detail:not([hidden])) #history{display:none!important}}
 </style>
 <aside>
   <div class="brand">NetGuard <span>Studio</span></div>
@@ -23,7 +25,7 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
 <main>
   <header>
     <div><div class="kicker">Lab workspace</div><h1 id="title">Overview</h1><p id="description">Service checks, telemetry and security evidence.</p></div>
-    <a class="button" href="/reports.csv">Export CSV</a>
+    <div class="actions"><a class="button" href="/reports.csv">Export CSV</a><a class="button" href="/reports.json">Export JSON</a></div>
   </header>
   <div class="stats" aria-label="Recent run totals">
     <div class="card stat"><small>Recent runs</small><strong id="count">0</strong></div>
@@ -36,13 +38,29 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
     <p>Inspect packet headers on the configured lab interface. Each capture ends after 20 seconds or 500 packets.</p>
     <div class="capture-tools">
       <button type="button" class="primary" id="live-start" disabled>Start capture</button>
+      <button type="button" id="live-pause" disabled>Pause</button>
       <button type="button" id="live-stop" disabled>Stop</button>
+      <a class="button" id="live-export" href="/live-capture.pcap" hidden>Export header-only PCAP</a>
     </div>
     <p id="live-status" role="status">Checking capture service…</p>
-    <div class="table" id="live-results" hidden><table>
-      <thead><tr><th scope="col">Packet</th><th scope="col">Time</th><th scope="col">Source</th><th scope="col">Destination</th><th scope="col">Header summary</th></tr></thead>
+    <div id="live-results" hidden><label>Filter live packets<input type="search" id="live-filter" placeholder="IP, port, protocol or packet number"></label>
+      <div class="table"><table>
+      <thead><tr><th scope="col">Packet</th><th scope="col">UTC</th><th scope="col">Source</th><th scope="col">Destination</th><th scope="col">Protocol</th><th scope="col">Wire bytes</th></tr></thead>
       <tbody id="live-rows"></tbody>
-    </table></div>
+    </table></div></div>
+  </section>
+  <section class="card capture" id="telemetry" hidden>
+    <h2>TRex telemetry</h2>
+    <p id="telemetry-status" role="status"></p>
+    <canvas class="chart" id="telemetry-chart" width="720" height="160" role="img" aria-label="TRex transmit and receive network rates over time"></canvas>
+    <p id="telemetry-chart-note"></p>
+    <div class="table"><table><thead><tr><th>Port</th><th>TX packets/s</th><th>RX packets/s</th><th>TX packets</th><th>RX packets</th></tr></thead>
+      <tbody id="telemetry-rows"></tbody></table></div>
+  </section>
+  <section class="card capture" id="trend" hidden>
+    <h2>Service latency</h2>
+    <canvas class="chart" id="latency-chart" width="720" height="160" role="img" aria-label="Saved service response times"></canvas>
+    <p id="latency-chart-note"></p>
   </section>
   <section class="card capture" id="capture" hidden aria-labelledby="capture-title">
     <h2 id="capture-title">Open capture</h2>
@@ -67,8 +85,19 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
     <form class="card" id="check">
       <h2>Service health check</h2>
       <label>Saved target<select id="profile" required></select></label>
-      <button type="submit" class="primary" id="run">Run check</button>
+      <div class="actions"><button type="submit" class="primary" id="run">Run check</button>
+        <button type="submit" id="baseline">Run 3-request baseline</button></div>
       <p id="profileNote" hidden>Configure a target on the Studio VM to enable live checks.</p>
+      <details id="targets" hidden>
+        <summary>Manage lab targets</summary>
+        <div class="capture-tools">
+          <label>Saved configuration<select id="target-edit"></select></label>
+          <label>Check type<select id="target-type"><option>Web</option><option>DNS</option><option>TLS</option><option>TCP</option></select></label>
+        </div>
+        <label>Target name<input id="target-name" maxlength="120"></label>
+        <div id="target-fields"></div>
+        <div class="actions"><button type="button" id="target-save">Save target</button><button type="button" id="target-remove" hidden>Remove target</button></div>
+      </details>
     </form>
     <form class="card" id="import">
       <h2>Import evidence</h2>
@@ -76,12 +105,15 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
       <label>Target or bench<input id="target" maxlength="180" required></label>
       <label>Evidence reference<input id="reference" maxlength="180" placeholder="Report ID or log record reference"></label>
       <label>JSON evidence<textarea id="evidence" required spellcheck="false"></textarea></label>
+      <label>Read a JSON evidence file<input type="file" id="evidence-file" accept=".json,application/json"></label>
       <button type="submit" class="primary">Import result</button>
     </form>
   </div>
   <section class="card" id="detail" hidden aria-label="Selected run"></section>
   <section class="card" id="history">
     <h2>Run history</h2>
+    <div class="capture-tools detail-controls"><label>Find a run<input type="search" id="history-filter" placeholder="Target, result, date, reference or run ID"></label>
+      <button type="button" id="print-report">Print report</button></div>
     <div class="table"><table><thead><tr><th>Run</th><th>Time</th><th>Module</th><th>Target</th><th>Source</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table></div>
     <p id="empty" hidden>No runs in this view.</p>
   </section>
@@ -252,7 +284,7 @@ function readPacket(view, start, length, link) {
 <script>
 const $ = (id) => document.getElementById(id);
 const sections = {
-  Overview: [], 'TRex / DPDK': ['TRex', 'DPDK'], 'Web & DNS': ['Web', 'DNS', 'k6'],
+  Overview: [], 'TRex / DPDK': ['TRex', 'DPDK'], 'Web & DNS': ['Web', 'DNS', 'TLS', 'TCP', 'k6'],
   'Packet Explorer': ['Capture'], 'IDS / IPS': ['IDS', 'IPS'], WAF: ['WAF'], Reports: []
 };
 const samples = {
@@ -265,6 +297,7 @@ const samples = {
 };
 const options = Object.keys(samples);
 let runs = [], profiles = [], section = 'Overview';
+let targetHosts = [];
 function el(tag, content, parent) {
   const node = document.createElement(tag);
   node.textContent = content;
@@ -281,7 +314,10 @@ async function api(path, body) {
 }
 function render() {
   const modules = sections[section];
-  const shown = modules.length ? runs.filter((run) => modules.includes(run.kind)) : runs;
+  const relevant = modules.length ? runs.filter((run) => modules.includes(run.kind)) : runs;
+  const filter = $('history-filter').value.trim().toLowerCase();
+  const shown = relevant.filter((run) => [run.id, run.at, run.kind, run.target, run.source, run.status, run.reference]
+    .some((value) => String(value || '').toLowerCase().includes(filter)));
   $('title').textContent = section;
   $('description').textContent = section === 'Packet Explorer' ? 'Inspect offline captures and review imported summaries.' :
     'Service checks, telemetry and security evidence.';
@@ -291,9 +327,13 @@ function render() {
   $('check').hidden = !['Overview','Web & DNS'].includes(section);
   $('capture').hidden = section !== 'Packet Explorer';
   $('live-capture').hidden = section !== 'Packet Explorer';
+  $('telemetry').hidden = section !== 'TRex / DPDK';
+  $('trend').hidden = !['Overview','Web & DNS'].includes(section);
   const kinds = modules.length ? options.filter((kind) => modules.includes(kind)) : options;
   $('import').hidden = !kinds.length || section === 'Reports';
+  const currentKind = $('kind').value;
   $('kind').replaceChildren(...kinds.map((kind) => new Option(kind,kind)));
+  if (kinds.includes(currentKind)) $('kind').value = currentKind;
   $('evidence').placeholder = JSON.stringify(samples[$('kind').value] ?? {}, null, 2);
   $('rows').replaceChildren();
   $('empty').hidden = shown.length > 0;
@@ -304,6 +344,7 @@ function render() {
     for (const value of [new Date(run.at).toLocaleString(),run.kind,run.target,run.source,run.status]) el('td',value,row);
   }
   for (const button of $('nav').children) button.setAttribute('aria-current', button.textContent === section);
+  showLatency();
 }
 async function showDetail() {
   const id = location.hash.slice(5);
@@ -324,6 +365,16 @@ async function showDetail() {
     el('dt',label,details); el('dd',value,details);
   }
   el('pre',JSON.stringify({metrics:run.metrics,profile:run.profile},null,2),box);
+  if (run.reference) {
+    const related = runs.filter((item) => item.id !== id && item.reference === run.reference);
+    if (related.length) {
+      el('h2','Related evidence',box);
+      for (const item of related) {
+        const link = el('a',item.kind + ' · ' + item.target,el('p','',box));
+        link.href = '#run=' + item.id;
+      }
+    }
+  }
   el('button','Print / Save PDF',box).addEventListener('click',() => window.print());
   box.hidden = false;
 }
@@ -343,13 +394,148 @@ for (const name of Object.keys(sections)) {
   el('button',name,$('nav')).addEventListener('click',() => {
     section=name; location.hash=''; render();
     clearTimeout(liveTimer);
+    clearTimeout(telemetryTimer);
     if (name === 'Packet Explorer') updateLive();
+    if (name === 'TRex / DPDK') updateTelemetry();
   });
 }
 $('kind').addEventListener('change',() => $('evidence').placeholder = JSON.stringify(samples[$('kind').value],null,2));
 $('check').addEventListener('submit',(event) => {
-  event.preventDefault(); submit('/api/check',{id:$('profile').value},$('run'));
+  event.preventDefault();
+  submit('/api/check',{id:$('profile').value,baseline:event.submitter === $('baseline')},event.submitter || $('run'));
 });
+$('evidence-file').addEventListener('change', async () => {
+  const file = $('evidence-file').files[0];
+  if (!file) return;
+  try {
+    if (file.size > 256 * 1024) throw Error('Choose a JSON evidence file under 256 KiB.');
+    const data = await file.text();
+    JSON.parse(data);
+    if ($('evidence-file').files[0] === file) $('evidence').value = data;
+  } catch (error) { $('notice').textContent = error.message; }
+});
+$('history-filter').addEventListener('input',render);
+$('print-report').addEventListener('click',() => { $('detail').hidden = true; window.print(); });
+function printProfileOptions(selection) {
+  $('profile').replaceChildren(...profiles.map((item) => new Option(item.name + ' · ' + item.kind,item.id)));
+  if (profiles.some((item) => item.id === selection)) $('profile').value = selection;
+  $('profileNote').hidden = profiles.length > 0;
+  $('run').disabled = profiles.length === 0;
+  $('target-edit').replaceChildren(new Option('Add target',''), ...profiles.filter((item) => !item.builtIn)
+    .map((item) => new Option(item.name,item.id)));
+  $('targets').hidden = targetHosts.length === 0;
+  showTargetFields();
+  syncProfile();
+}
+function syncProfile() {
+  $('baseline').disabled = profiles.find(({id}) => id === $('profile').value)?.kind !== 'Web';
+  showLatency();
+}
+$('profile').addEventListener('change',syncProfile);
+function showTargetFields() {
+  const config = profiles.find(({id}) => id === $('target-edit').value);
+  const type = $('target-type').value;
+  const fields = {
+    Web:[['url','HTTP or HTTPS URL','http://' + (targetHosts[0] || '127.0.0.1') + '/'],['status','Expected status',200],['maxMs','Maximum latency (ms)',1000]],
+    DNS:[['server','Resolver address',targetHosts[0] || ''],['hostname','DNS name',''],['expected','Expected IPv4 record','']],
+    TLS:[['host','Server address',targetHosts[0] || ''],['port','TLS port',443],['servername','Certificate hostname (optional)',''],['minDays','Minimum days remaining',14]],
+    TCP:[['host','Server address',targetHosts[0] || ''],['port','TCP port',8000]]
+  };
+  $('target-fields').replaceChildren();
+  for (const [key, title, value] of fields[type]) {
+    const field = el('input','',el('label',title,$('target-fields')));
+    field.name = key;
+    field.type = typeof value === 'number' ? 'number' : 'text';
+    field.value = config?.[key] ?? value;
+  }
+  $('target-remove').hidden = !config;
+}
+$('target-edit').addEventListener('change',() => {
+  const profile = profiles.find(({id}) => id === $('target-edit').value);
+  $('target-name').value = profile?.name || '';
+  if (profile) $('target-type').value = profile.kind;
+  showTargetFields();
+});
+$('target-type').addEventListener('change',showTargetFields);
+async function saveTarget(remove) {
+  const id = $('target-edit').value;
+  if (remove && !window.confirm('Remove this saved target? Existing run reports will remain.')) return;
+  const target = { id, remove, kind:$('target-type').value, name:$('target-name').value };
+  for (const field of $('target-fields').querySelectorAll('input')) {
+    target[field.name] = field.type === 'number' ? field.valueAsNumber : field.value.trim();
+  }
+  $('target-save').disabled = true;
+  $('target-remove').disabled = true;
+  try {
+    profiles = await api('/api/targets',target);
+    printProfileOptions(id);
+    $('target-name').value = '';
+    $('notice').textContent = remove ? 'Target removed.' : 'Target saved.';
+  } catch (error) { $('notice').textContent = error.message; }
+  finally { $('target-save').disabled = false; $('target-remove').disabled = false; }
+}
+$('target-save').addEventListener('click',() => saveTarget(false));
+$('target-remove').addEventListener('click',() => saveTarget(true));
+function lineChart(id, series) {
+  const canvas = $(id), context = canvas.getContext('2d');
+  const width = canvas.width, height = canvas.height;
+  context.clearRect(0,0,width,height);
+  const maximum = Math.max(1,...series.flatMap((item) => item.values));
+  context.strokeStyle = '#2a3849';
+  for (let i = 0; i < 4; i++) {
+    const y = 10 + (height - 20) * i / 3;
+    context.beginPath(); context.moveTo(8,y); context.lineTo(width - 8,y); context.stroke();
+  }
+  for (const {values,color} of series) {
+    context.strokeStyle = context.fillStyle = color;
+    context.lineWidth = 2;
+    context.beginPath();
+    values.forEach((value,i) => {
+      const x = 8 + (width - 16) * i / Math.max(1,values.length - 1);
+      const y = height - 10 - (height - 20) * value / maximum;
+      if (i === 0) context.moveTo(x,y); else context.lineTo(x,y);
+      context.fillRect(x - 2,y - 2,4,4);
+    });
+    context.stroke();
+  }
+}
+function showLatency() {
+  if ($('trend').hidden) return;
+  const target = $('profile').value;
+  const samples = runs.filter((run) => run.profile?.id === target && Number.isFinite(run.metrics.ms) && run.status === 'Pass')
+    .slice(0,30).reverse().map((run) => run.metrics.ms);
+  lineChart('latency-chart',[{ values:samples, color:'#7ff0c1' }]);
+  $('latency-chart-note').textContent = samples.length ? samples.length + ' passing runs · latest ' + samples.at(-1) + ' ms' :
+    'Run a saved target check to populate the chart.';
+}
+let telemetryTimer, previousTelemetry, telemetryPoints = [];
+async function updateTelemetry() {
+  try {
+    const state = await api('/api/telemetry');
+    if (section !== 'TRex / DPDK') return;
+    $('telemetry-status').textContent = !state.configured ? 'No read-only collector feed is configured.' :
+      !state.ok ? 'Collector feed is unavailable.' : state.stale ? 'Collector data is stale or its clock differs.' : 'Receiving read-only port counters.';
+    $('telemetry-rows').replaceChildren();
+    for (const p of state.ports) {
+      const row = el('tr','',$('telemetry-rows'));
+      for (const field of ['id','tx_pps','rx_pps','opackets','ipackets']) el('td',p[field]?.toLocaleString() ?? '—',row);
+    }
+    if (state.ok && !state.stale && state.timestamp !== previousTelemetry) {
+      previousTelemetry = state.timestamp;
+      telemetryPoints = [...telemetryPoints, {
+        tx: state.ports.reduce((total,p) => total + (p.tx_pps ?? 0),0),
+        rx: state.ports.reduce((total,p) => total + (p.rx_pps ?? 0),0)
+      }].slice(-40);
+    }
+    lineChart('telemetry-chart',[
+      { values:telemetryPoints.map((p) => p.tx), color:'#7ff0c1' }, { values:telemetryPoints.map((p) => p.rx), color:'#9abfff' }
+    ]);
+    $('telemetry-chart-note').textContent = telemetryPoints.length ? 'Total packets/s · green TX · blue RX' : 'Waiting for current port samples.';
+    if (state.configured) telemetryTimer = setTimeout(updateTelemetry,2000);
+  } catch (error) {
+    if (section === 'TRex / DPDK') $('telemetry-status').textContent = error.message;
+  }
+}
 $('import').addEventListener('submit',(event) => {
   event.preventDefault();
   try {
@@ -451,51 +637,62 @@ $('capture-file').addEventListener('change', async () => {
 $('capture-filter').addEventListener('input',filterPackets);
 $('capture-prev').addEventListener('click',() => { packetPage--; showPackets(); });
 $('capture-next').addEventListener('click',() => { packetPage++; showPackets(); });
-let liveTimer, liveRequest = 0, liveGeneration = -1, renderedPackets = 0;
+let liveTimer, liveRequest = 0, liveGeneration = -1, livePackets = [], pauseAction = 'pause';
+function renderLiveRows() {
+  const query = $('live-filter').value.trim().toLowerCase();
+  $('live-rows').replaceChildren();
+  for (const packet of livePackets) {
+    if (query && ![packet.number,packet.source,packet.destination,packet.summary].some((value) =>
+      String(value).toLowerCase().includes(query))) continue;
+    const row = el('tr', '', $('live-rows'));
+    row.className = 'capture-row';
+    for (const value of [packet.number,new Date(packet.time * 1000).toISOString().slice(11,23),
+      packet.source,packet.destination,packet.summary,packet.length]) el('td',value,row);
+  }
+  $('live-results').hidden = livePackets.length === 0;
+  $('live-export').hidden = livePackets.length === 0;
+}
 async function updateLive(action) {
   clearTimeout(liveTimer);
   const request = ++liveRequest;
   if (action) {
     $('live-start').disabled = true;
     $('live-stop').disabled = true;
+    $('live-pause').disabled = true;
   }
   try {
     const state = await api('/api/live-capture' + (action ? '/' + action : ''), action ? {} : undefined);
     if (request !== liveRequest || section !== 'Packet Explorer') return;
-    const running = ['running','stopping'].includes(state.state);
+    const running = ['running','paused','stopping'].includes(state.state);
     $('live-start').disabled = running;
-    $('live-stop').disabled = state.state !== 'running';
-    const message = { idle:'Ready', running:'Capturing', stopping:'Stopping', finished:'Capture finished', error:'Capture failed' }[state.state];
+    $('live-stop').disabled = !['running','paused'].includes(state.state);
+    $('live-pause').disabled = $('live-stop').disabled;
+    pauseAction = state.state === 'paused' ? 'resume' : 'pause';
+    $('live-pause').textContent = pauseAction === 'resume' ? 'Resume' : 'Pause';
+    const message = { idle:'Ready', running:'Capturing', paused:'Paused', stopping:'Stopping', finished:'Capture finished', error:'Capture failed' }[state.state];
     $('live-status').textContent = state.error || message + ' · ' + state.interface + ' · ' + state.packets.length + ' packets';
-    if (liveGeneration !== state.generation || renderedPackets > state.packets.length) {
-      $('live-rows').replaceChildren();
-      renderedPackets = 0;
+    if (liveGeneration !== state.generation || livePackets.length !== state.packets.length) {
       liveGeneration = state.generation;
+      livePackets = state.packets;
+      renderLiveRows();
     }
-    for (const packet of state.packets.slice(renderedPackets)) {
-      const row = el('tr', '', $('live-rows'));
-      row.className = 'capture-row';
-      for (const value of [packet.number, new Date(packet.time * 1000).toISOString().slice(11,23),
-        packet.source, packet.destination, packet.network + ' · ' + packet.summary]) el('td',value,row);
-    }
-    renderedPackets = state.packets.length;
-    $('live-results').hidden = renderedPackets === 0;
     if (running) liveTimer = setTimeout(updateLive, 1000);
   } catch (error) {
     if (request !== liveRequest || section !== 'Packet Explorer') return;
     $('live-start').disabled = true;
     $('live-stop').disabled = true;
+    $('live-pause').disabled = true;
     $('live-status').textContent = error.message;
   }
 }
 $('live-start').addEventListener('click',() => updateLive('start'));
 $('live-stop').addEventListener('click',() => updateLive('stop'));
+$('live-pause').addEventListener('click',() => updateLive(pauseAction));
+$('live-filter').addEventListener('input',renderLiveRows);
 window.addEventListener('hashchange',() => showDetail().catch((error) => $('notice').textContent = error.message));
-Promise.all([api('/api/runs'),api('/api/profiles')]).then(([results,saved]) => {
-  runs = results; profiles = saved;
-  $('profile').replaceChildren(...profiles.map((item) => new Option(item.name,item.id)));
-  $('profileNote').hidden = profiles.length > 0;
-  $('run').disabled = profiles.length === 0;
+Promise.all([api('/api/runs'),api('/api/profiles'),api('/api/target-policy')]).then(([results,saved,policy]) => {
+  runs = results; profiles = saved; targetHosts = policy.hosts;
+  printProfileOptions();
   render(); return showDetail();
 }).catch((error) => $('notice').textContent = error.message);
 </script>
