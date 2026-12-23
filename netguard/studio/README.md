@@ -48,7 +48,13 @@ NETGUARD_PROFILES=profiles.dpdk-server.json NETGUARD_BIND=LAB_IPV4 \
   NETGUARD_CAPTURE_SOCKET=/run/netguard-capture/agent.sock node server.mjs
 ```
 
-Use **Packet Explorer → Live packet capture → Start capture** from the lab browser. The service receives a single capture request at a time on a private Unix socket. Each session stops after 20 seconds or 500 packets. Capture is non-promiscuous and limited to IPv4 traffic for the selected guest address. SSH and Studio’s port 8090 are excluded. Studio displays header summaries and keeps the most recent session in memory.
+Use `auto` as the interface to detect the adapter carrying the specified IPv4 address. **Packet Explorer → Live packet capture** starts, pauses, resumes, and stops a single capture on a private Unix socket. Each session stops after 20 seconds of elapsed time or 500 stored packets. Capture is non-promiscuous and limited to IPv4 traffic for the selected guest address. SSH and Studio’s port 8090 are excluded. Studio displays and exports the most recent session as Ethernet, IPv4, and basic transport headers. The PCAP records retain original wire lengths and omit application payload.
+
+For a browser running on a dedicated lab workstation, configure `NETGUARD_CAPTURE_CLIENTS` with its IPv4 address. When using the loopback listener, access is controlled by the management tunnel. Run `loginctl enable-linger STUDIO_USER` as an administrator if Studio is a user service that must start before login.
+
+Set `NETGUARD_EDITABLE_HOSTS` to the comma-separated IPv4 addresses that browser operators may use in new Web, DNS, TLS and TCP profiles. **Web & DNS** supports one service check or a three-request sequential Web baseline and graphs passing results for the selected target. TLS uses normal certificate verification and reports certificate expiry. The CSV and JSON exports contain stored runs, and a run view lists related evidence with the same reference.
+
+Set `NETGUARD_TELEMETRY` to a local JSON file or a private IPv4 HTTP URL serving the existing read-only TRex collector schema. Studio displays current per-port counters and a recent TX/RX chart. It indicates stale or missing data. k6, DPDK, IDS/IPS and WAF accept imported evidence.
 
 ## Lab roles
 
