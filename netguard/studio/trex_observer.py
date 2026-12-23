@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from ipaddress import IPv4Address
 import json
 import math
+from pathlib import Path
 import threading
 import time
 
@@ -76,7 +77,24 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/telemetry.json":
             self.send_error(404)
             return
-        payload = self.server.observer.payload
+        if self.server.snapshot:
+            try:
+                with self.server.snapshot.open("rb") as stream:
+                    payload = stream.read(64 * 1024 + 1)
+                if len(payload) > 64 * 1024:
+                    raise ValueError("Oversized collector snapshot")
+                value = json.loads(payload)
+                if not isinstance(value, dict) or not isinstance(value.get("ports"), list):
+                    raise ValueError("Invalid collector snapshot")
+                ports = [{"id": row["id"], **{k: row.get(k) for k in FIELDS}}
+                         for row in value["ports"][:16] if isinstance(row, dict) and type(row.get("id")) is int]
+                payload = json.dumps({"ok": value.get("ok") is True, "timestamp": value.get("timestamp"),
+                                      "ports": ports}, allow_nan=False).encode("ascii")
+            except (OSError, ValueError, UnicodeError):
+                self.send_error(503)
+                return
+        else:
+            payload = self.server.observer.payload
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -93,13 +111,17 @@ def main():
     parser.add_argument("--bind", required=True, type=IPv4Address)
     parser.add_argument("--studio", required=True, type=IPv4Address)
     parser.add_argument("--port", default=8092, type=int)
+    parser.add_argument("--snapshot", type=Path, help="Relay the existing collector's telemetry file instead of opening an STL session")
     args = parser.parse_args()
-    observer_class()
+    if args.snapshot is None:
+        observer_class()
     observer = Observer()
     with FeedServer((str(args.bind), args.port), Handler) as server:
         server.studio_address = str(args.studio)
         server.observer = observer
-        threading.Thread(target=observer.collect, daemon=True).start()
+        server.snapshot = args.snapshot
+        if args.snapshot is None:
+            threading.Thread(target=observer.collect, daemon=True).start()
         server.serve_forever()
 
 
