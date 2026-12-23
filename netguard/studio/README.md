@@ -56,6 +56,8 @@ Set `NETGUARD_EDITABLE_HOSTS` to the comma-separated IPv4 addresses that browser
 
 Set `NETGUARD_TELEMETRY` to a local JSON file or a private IPv4 HTTP URL serving the existing read-only TRex collector schema. Studio displays current per-port counters and a recent TX/RX chart. It indicates stale or missing data. k6, DPDK, IDS/IPS and WAF accept imported evidence.
 
+For separate VMs, run `trex_observer.py --bind TREX_MANAGEMENT_IP --studio STUDIO_MANAGEMENT_IP` on the TRex engine VM with its matching STL client on `PYTHONPATH`. It exposes only current samples to the specified Studio address and never acquires ports or starts traffic. Point Studio at the observer's `/telemetry.json` endpoint. The **Measure both ports** button saves a five-second counter observation. It reports when there was no traffic or when counters reset.
+
 ## Lab roles
 
 | Guest role | Placement |
