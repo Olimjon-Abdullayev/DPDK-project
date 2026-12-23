@@ -31,6 +31,19 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
     <div class="card stat"><small>Failed or needs review</small><strong id="review">0</strong></div>
   </div>
   <p id="notice" role="status"></p>
+  <section class="card capture" id="live-capture" hidden aria-labelledby="live-capture-title">
+    <h2 id="live-capture-title">Live packet capture</h2>
+    <p>Inspect packet headers on the configured lab interface. Each capture ends after 20 seconds or 500 packets.</p>
+    <div class="capture-tools">
+      <button type="button" class="primary" id="live-start" disabled>Start capture</button>
+      <button type="button" id="live-stop" disabled>Stop</button>
+    </div>
+    <p id="live-status" role="status">Checking capture service…</p>
+    <div class="table" id="live-results" hidden><table>
+      <thead><tr><th scope="col">Packet</th><th scope="col">Time</th><th scope="col">Source</th><th scope="col">Destination</th><th scope="col">Header summary</th></tr></thead>
+      <tbody id="live-rows"></tbody>
+    </table></div>
+  </section>
   <section class="card capture" id="capture" hidden aria-labelledby="capture-title">
     <h2 id="capture-title">Open capture</h2>
     <label>Wireshark capture<input type="file" id="capture-file" accept=".pcap,.pcapng,application/vnd.tcpdump.pcap"></label>
@@ -277,6 +290,7 @@ function render() {
   $('review').textContent = shown.filter((run) => ['Fail','Needs review'].includes(run.status)).length;
   $('check').hidden = !['Overview','Web & DNS'].includes(section);
   $('capture').hidden = section !== 'Packet Explorer';
+  $('live-capture').hidden = section !== 'Packet Explorer';
   const kinds = modules.length ? options.filter((kind) => modules.includes(kind)) : options;
   $('import').hidden = !kinds.length || section === 'Reports';
   $('kind').replaceChildren(...kinds.map((kind) => new Option(kind,kind)));
@@ -326,7 +340,11 @@ async function submit(path, data, button) {
   finally { button.disabled = false; }
 }
 for (const name of Object.keys(sections)) {
-  el('button',name,$('nav')).addEventListener('click',() => {section=name;location.hash='';render();});
+  el('button',name,$('nav')).addEventListener('click',() => {
+    section=name; location.hash=''; render();
+    clearTimeout(liveTimer);
+    if (name === 'Packet Explorer') updateLive();
+  });
 }
 $('kind').addEventListener('change',() => $('evidence').placeholder = JSON.stringify(samples[$('kind').value],null,2));
 $('check').addEventListener('submit',(event) => {
@@ -433,6 +451,45 @@ $('capture-file').addEventListener('change', async () => {
 $('capture-filter').addEventListener('input',filterPackets);
 $('capture-prev').addEventListener('click',() => { packetPage--; showPackets(); });
 $('capture-next').addEventListener('click',() => { packetPage++; showPackets(); });
+let liveTimer, liveRequest = 0, liveGeneration = -1, renderedPackets = 0;
+async function updateLive(action) {
+  clearTimeout(liveTimer);
+  const request = ++liveRequest;
+  if (action) {
+    $('live-start').disabled = true;
+    $('live-stop').disabled = true;
+  }
+  try {
+    const state = await api('/api/live-capture' + (action ? '/' + action : ''), action ? {} : undefined);
+    if (request !== liveRequest || section !== 'Packet Explorer') return;
+    const running = ['running','stopping'].includes(state.state);
+    $('live-start').disabled = running;
+    $('live-stop').disabled = state.state !== 'running';
+    const message = { idle:'Ready', running:'Capturing', stopping:'Stopping', finished:'Capture finished', error:'Capture failed' }[state.state];
+    $('live-status').textContent = state.error || message + ' · ' + state.interface + ' · ' + state.packets.length + ' packets';
+    if (liveGeneration !== state.generation || renderedPackets > state.packets.length) {
+      $('live-rows').replaceChildren();
+      renderedPackets = 0;
+      liveGeneration = state.generation;
+    }
+    for (const packet of state.packets.slice(renderedPackets)) {
+      const row = el('tr', '', $('live-rows'));
+      row.className = 'capture-row';
+      for (const value of [packet.number, new Date(packet.time * 1000).toISOString().slice(11,23),
+        packet.source, packet.destination, packet.network + ' · ' + packet.summary]) el('td',value,row);
+    }
+    renderedPackets = state.packets.length;
+    $('live-results').hidden = renderedPackets === 0;
+    if (running) liveTimer = setTimeout(updateLive, 1000);
+  } catch (error) {
+    if (request !== liveRequest || section !== 'Packet Explorer') return;
+    $('live-start').disabled = true;
+    $('live-stop').disabled = true;
+    $('live-status').textContent = error.message;
+  }
+}
+$('live-start').addEventListener('click',() => updateLive('start'));
+$('live-stop').addEventListener('click',() => updateLive('stop'));
 window.addEventListener('hashchange',() => showDetail().catch((error) => $('notice').textContent = error.message));
 Promise.all([api('/api/runs'),api('/api/profiles')]).then(([results,saved]) => {
   runs = results; profiles = saved;
