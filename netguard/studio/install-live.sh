@@ -9,6 +9,9 @@ fi
 studio_user=$1
 lab_interface=$2
 lab_address=$3
+if [ "$lab_interface" = auto ]; then
+    lab_interface=$(ip -o -4 addr show | awk -v addr="$lab_address" '{split($4,a,"/"); if (a[1]==addr) print $2}')
+fi
 if ! printf '%s\n' "$studio_user" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' ||
    ! printf '%s\n' "$lab_interface" | grep -Eq '^[a-zA-Z0-9_.-]{1,15}$'; then
     printf 'Invalid user or interface name.\n' >&2
