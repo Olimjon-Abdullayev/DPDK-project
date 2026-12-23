@@ -2,16 +2,16 @@
 
 Studio is a standalone lab workspace. It runs single HTTP or HTTPS requests and DNS A-record checks, records the source of each result, and imports benchmark and security evidence. The existing TRex and DPDK services can operate independently.
 
-## Run on a dedicated Linux VM
+## Run on the DPDK server guest
 
-Use Node.js 24 or later. Studio has no npm dependencies. Start with 2 vCPUs, 2 GB RAM, and a 20 GB thin disk. Use a regular, unprivileged account with a private working directory. Give the VM a management adapter on `VM Network`. If a target is isolated, use a dedicated lab-facing adapter or an approved route. Keep Studio out of the inline forwarding path.
+Use the existing server guest on the server-side lab segment. Run Studio as an unprivileged user in a separate working directory and terminal session. Use Node.js 24 or later. Studio has no npm dependencies. The included profile checks the existing local HTTP service on port 8000 and Studio listens on port 8090.
 
 ```sh
 cd netguard/studio
-node server.mjs
+NETGUARD_PROFILES=profiles.dpdk-server.json node server.mjs
 ```
 
-Open `http://127.0.0.1:8090` on the VM or forward the port from your workstation over SSH using `ssh -N -L 8090:127.0.0.1:8090 USER@STUDIO_VM_IP`. The application binds to loopback and relies on operating-system and SSH access control. Keep the directory `studio-data` private and back it up to retain run history.
+Open `http://127.0.0.1:8090` on the guest. From a workstation with approved SSH reachability to that guest, use `ssh -N -L 8090:127.0.0.1:8090 USER@SERVER_IP`. The isolated server-side segment requires an existing management path for remote access. The application binds to loopback and relies on operating-system and SSH access control. Keep the directory `studio-data` private and back it up to retain run history.
 
 For live checks, save this example as a private `profiles.json`, replacing addresses with confirmed lab endpoints. Run `NETGUARD_PROFILES=profiles.json node server.mjs`.
 
@@ -36,8 +36,13 @@ HTTPS uses the VM's trusted CA configuration and requires a certificate valid fo
 
 The import form accepts individual JSON records. Keep raw packet payloads and request bodies in your existing tools. Missing confirmed verdicts appear as **Needs review**. CSV includes all runs. Open a run and use **Print / Save PDF** to produce a single-run PDF through the browser.
 
-## ESXi placement
+## Lab roles
 
-- TRex can stay on the existing engine VM. Use its existing management and lab interfaces.
-- Keep DPDK on its current dataplane. Import matching counters from your forwarding benchmark.
-- Reuse a dedicated web VM as the WAF origin if it is approved for the lab. Reuse Snort as the sensor where suitable, then normalize its results to the import format above. Place any new security appliances on isolated test port groups and validate ownership and routing before wiring them inline.
+| Guest role | Placement |
+|---|---|
+| TRex engine | Existing client-side and server-side attachments plus its management interface. Studio imports the engine's saved counters. |
+| DPDK engine | Existing client-side and server-side attachments plus its management interface. Studio imports counters from the forwarding measurements. |
+| Client guest | Existing client-side attachment. |
+| Server guest | Existing server-side attachment. Studio reads its local HTTP service. |
+
+WAF and IDS/IPS views use supplied evidence records. Deploying a WAF or an IDS/IPS sensor is a separate change to the lab.
