@@ -38,6 +38,18 @@ The import form accepts individual JSON records. Keep raw packet payloads and re
 
 Capture files are decoded locally in the browser and stay in the tab. Choose a file under **Packet Explorer**, filter the packet table, then select a packet number for addresses, layers, captured length and a hex preview. Each file is limited to 64 MiB or 100,000 packets. The preview displays up to 1,024 captured bytes per packet.
 
+## Live capture on the lab server
+
+On a Linux lab guest with `tcpdump` installed, install the capture service for the Studio user and the intended lab interface. Substitute addresses and usernames verified on that guest.
+
+```sh
+sudo sh install-live.sh STUDIO_USER LAB_INTERFACE LAB_IPV4
+NETGUARD_PROFILES=profiles.dpdk-server.json NETGUARD_BIND=LAB_IPV4 \
+  NETGUARD_CAPTURE_SOCKET=/run/netguard-capture/agent.sock node server.mjs
+```
+
+Use **Packet Explorer → Live packet capture → Start capture** from the lab browser. The service receives a single capture request at a time on a private Unix socket. Each session stops after 20 seconds or 500 packets. Capture is non-promiscuous and limited to IPv4 traffic for the selected guest address. SSH and Studio’s port 8090 are excluded. Studio displays header summaries and keeps the most recent session in memory.
+
 ## Lab roles
 
 | Guest role | Placement |
