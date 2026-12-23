@@ -1,0 +1,211 @@
+import { createServer } from 'node:http';
+import { Resolver } from 'node:dns/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { BlockList } from 'node:net';
+import { join, resolve } from 'node:path';
+
+const kinds = ['Web', 'DNS', 'TRex', 'DPDK', 'k6', 'WAF', 'IDS', 'IPS', 'Capture'];
+const privateNetwork = new BlockList();
+for (const [ip, bits] of [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['127.0.0.0', 8]]) {
+  privateNetwork.addSubnet(ip, bits);
+}
+const short = (value) => typeof value === 'string' ? value.trim().slice(0, 180) : '';
+const MAX_BODY = 256 * 1024;
+class InputError extends Error {}
+
+function number(value, label, min, max) {
+  if (!Number.isFinite(value) || value < min || value > max) throw new InputError(`Invalid ${label}.`);
+  return value;
+}
+
+function readProfile(id, profile) {
+  const name = short(profile.name) || id;
+  if (profile.kind === 'Web') {
+    const url = new URL(profile.url);
+    if (!['http:', 'https:'].includes(url.protocol) || !privateNetwork.check(url.hostname)
+      || url.username || url.password || url.hash) throw new InputError('Web profiles require a private or loopback IPv4 URL.');
+    return { id, name, kind: 'Web', url: url.href,
+      status: number(profile.status ?? 200, 'expected status', 100, 599),
+      maxMs: number(profile.maxMs ?? 1000, 'latency threshold', 1, 30000) };
+  }
+  if (profile.kind === 'DNS') {
+    const { server, hostname, expected } = profile;
+    if (typeof server !== 'string' || !privateNetwork.check(server) ||
+      typeof hostname !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,251}$/i.test(hostname) ||
+      typeof expected !== 'string' || !/^\d{1,3}(\.\d{1,3}){3}$/.test(expected)
+      || expected.split('.').some((octet) => Number(octet) > 255)) {
+      throw new InputError('DNS profiles require a private resolver, hostname and expected IPv4 address.');
+    }
+    return { id, name, kind: 'DNS', server, hostname, expected };
+  }
+  throw new InputError('Unknown profile type.');
+}
+
+async function check(profile) {
+  const started = performance.now();
+  try {
+    if (profile.kind === 'DNS') {
+      const resolver = new Resolver({ timeout: 2500, tries: 1 });
+      resolver.setServers([profile.server]);
+      const answers = await resolver.resolve4(profile.hostname);
+      return { status: answers.includes(profile.expected) ? 'Pass' : 'Fail',
+        metrics: { answers: answers.join(', '), ms: Math.round(performance.now() - started) } };
+    }
+    const response = await fetch(profile.url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(3500) });
+    await response.body?.cancel();
+    const ms = Math.round(performance.now() - started);
+    return { status: response.status === profile.status && ms <= profile.maxMs ? 'Pass' : 'Fail',
+      metrics: { statusCode: response.status, ms } };
+  } catch (error) {
+    return { status: 'Fail', metrics: { error: short(error.cause?.code ?? error.code ?? error.name),
+      ms: Math.round(performance.now() - started) } };
+  }
+}
+
+function imported({ kind, name, reference, evidence }) {
+  const target = short(name);
+  if (!kinds.includes(kind) || !target || !evidence || Array.isArray(evidence) || typeof evidence !== 'object') {
+    throw new InputError('Choose a module and provide a target and a JSON object.');
+  }
+  const result = { kind, target, source: 'Imported', reference: short(reference), status: 'Recorded', metrics: {} };
+  if (['IDS', 'IPS', 'WAF'].includes(kind)) {
+    const expected = short(evidence.expected).toLowerCase();
+    const isAlert = evidence.event_type === 'alert' && evidence.alert && typeof evidence.alert === 'object';
+    const observed = kind === 'IDS' && isAlert ? 'alert' :
+      kind === 'IPS' && isAlert ? (evidence.verdict?.action ?? evidence.alert.action) : evidence.observed;
+    const action = { allowed: 'allow', blocked: 'block', drop: 'block', pass: 'allow' };
+    const raw = short(observed).toLowerCase();
+    const decision = kind === 'IPS' && !evidence.verdict && raw === 'allowed' ? '' : (action[raw] ?? raw);
+    const allowed = kind === 'IDS' ? ['alert'] : ['allow', 'block'];
+    if (!allowed.includes(expected)) throw new InputError(`Expected action must be ${allowed.join(' or ')}.`);
+    const eventId = short(String(evidence.eventId ?? evidence.flow_id ?? ''));
+    const confirmed = allowed.includes(decision) && Boolean(eventId);
+    result.status = confirmed ? (decision === expected ? 'Pass' : 'Fail') : 'Needs review';
+    result.metrics = { expected, observed: confirmed ? decision : 'Unconfirmed', eventId,
+      eventTimestamp: short(evidence.timestamp) };
+  } else if (kind === 'k6') {
+    const metrics = evidence.metrics ?? {};
+    const requests = metrics.http_reqs?.values?.count ?? metrics.http_reqs?.count;
+    const p95 = metrics.http_req_duration?.values?.['p(95)'] ?? metrics.http_req_duration?.['p(95)'];
+    const failed = metrics.http_req_failed?.values?.rate ?? metrics.http_req_failed?.value;
+    result.metrics = { requests: number(requests, 'request count', 0, Number.MAX_SAFE_INTEGER),
+      p95Ms: number(p95, 'p95 latency', 0, 3600000), failureRate: number(failed, 'failure rate', 0, 1) };
+  } else if (kind === 'TRex' || kind === 'DPDK') {
+    const tx = number(evidence.tx, 'TX packet count', 0, Number.MAX_SAFE_INTEGER);
+    const rx = number(evidence.rx, 'RX packet count', 0, Number.MAX_SAFE_INTEGER);
+    if (![tx, rx].every(Number.isSafeInteger)) throw new InputError('Packet counts must be integers.');
+    result.metrics = { tx, rx, lossPercent: tx && rx <= tx ? Math.round((1 - rx / tx) * 10000) / 100 : null };
+    if (!tx || rx > tx) result.status = 'Needs review';
+  } else if (kind === 'Capture') {
+    result.metrics = { packets: number(evidence.packets, 'packet count', 0, Number.MAX_SAFE_INTEGER),
+      protocol: short(evidence.protocol), summary: short(evidence.summary) };
+  } else {
+    throw new InputError('Run Web and DNS from a saved profile.');
+  }
+  return result;
+}
+
+const csvCell = (value) => {
+  const cell = String(value ?? '');
+  return '"' + (/^[\s]*[=+@-]|^[\t\r\n]/.test(cell) ? "'" : '') + cell.replaceAll('"', '""') + '"';
+};
+
+export async function start({ port = 8090, directory = resolve('studio-data'), profiles = {} } = {}) {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const configured = Object.entries(profiles).map(([id, profile]) => readProfile(id, profile));
+  const html = await readFile(new URL('./index.html', import.meta.url));
+  let running = false;
+  async function list() {
+    const names = (await readdir(directory)).filter((name) => /^[0-9a-f-]{36}\.json$/.test(name));
+    const runs = await Promise.all(names.map(async (name) => JSON.parse(await readFile(join(directory, name), 'utf8'))));
+    return runs.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+  }
+  async function save(data) {
+    const run = { id: randomUUID(), at: new Date().toISOString(), ...data };
+    const temp = join(directory, run.id + '.tmp');
+    await writeFile(temp, JSON.stringify(run), { flag: 'wx', mode: 0o600 });
+    await rename(temp, join(directory, run.id + '.json'));
+    return run;
+  }
+  const server = createServer(async (req, res) => {
+    const send = (code, payload, type = 'application/json; charset=utf-8', headers = {}) => {
+      res.writeHead(code, { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+        ...headers });
+      res.end(type.startsWith('application/json') ? JSON.stringify(payload) : payload);
+    };
+    const host = req.headers.host;
+    if (![`localhost:${server.address().port}`, `127.0.0.1:${server.address().port}`].includes(host)) {
+      return send(403, { error: 'Open Studio on localhost.' });
+    }
+    try {
+      if (req.method === 'GET') {
+        if (req.url === '/') return send(200, html, 'text/html; charset=utf-8');
+        if (req.url === '/api/profiles') return send(200, configured);
+        if (req.url === '/api/runs') return send(200, (await list()).slice(0, 200));
+        if (req.url === '/reports.csv') {
+          const rows = (await list()).map((r) => [r.id, r.at, r.kind, r.target, r.source, r.status, r.reference,
+            JSON.stringify(r.metrics), JSON.stringify(r.profile ?? null)]);
+          rows.unshift(['Run ID', 'UTC', 'Module', 'Target', 'Source', 'Result', 'Evidence reference', 'Metrics', 'Profile']);
+          return send(200, rows.map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n',
+            'text/csv; charset=utf-8', { 'Content-Disposition': 'attachment; filename="netguard-runs.csv"' });
+        }
+        const match = /^\/api\/runs\/([0-9a-f-]{36})$/.exec(req.url);
+        if (match) {
+          const raw = await readFile(join(directory, match[1] + '.json'), 'utf8').catch((error) => {
+            if (error.code !== 'ENOENT') throw error;
+          });
+          return raw ? send(200, JSON.parse(raw)) : send(404, { error: 'Run not found.' });
+        }
+      }
+      if (req.method === 'POST' && ['/api/check', '/api/import'].includes(req.url)) {
+        if (req.headers.origin !== `http://${host}` || req.headers['x-netguard'] !== 'studio'
+          || req.headers['content-type']?.split(';')[0] !== 'application/json') {
+          return send(403, { error: 'Open the Studio page to submit a run.' });
+        }
+        let size = 0;
+        const chunks = [];
+        for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+          size += chunk.length;
+          if (size > MAX_BODY) {
+            req.resume();
+            return send(413, { error: 'Input exceeds 256 KiB.' }, undefined, { Connection: 'close' });
+          }
+          chunks.push(chunk);
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InputError('Expected a JSON object.');
+        if (req.url === '/api/import') return send(201, await save(imported(body)));
+        const profile = configured.find(({ id }) => id === body.id);
+        if (!profile) throw new InputError('Select a saved profile.');
+        if (running) return send(409, { error: 'A health check is already running.' });
+        running = true;
+        try {
+          const outcome = await check(profile);
+          return send(201, await save({ kind: profile.kind, target: profile.name, source: 'Live', profile, ...outcome }));
+        } finally {
+          running = false;
+        }
+      }
+      return send(404, { error: 'Page not found.' });
+    } catch (error) {
+      if (error instanceof InputError || error instanceof SyntaxError) return send(400, { error: error.message });
+      console.error(error);
+      return send(500, { error: 'Studio could not complete this request.' });
+    }
+  });
+  server.requestTimeout = 10000;
+  await new Promise((done, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', done);
+  });
+  return server;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+  const profiles = process.env.NETGUARD_PROFILES
+    ? JSON.parse(await readFile(process.env.NETGUARD_PROFILES, 'utf8')) : {};
+  const server = await start({ profiles, port: Number(process.env.NETGUARD_PORT ?? 8090) });
+  console.log(`NetGuard Studio at http://127.0.0.1:${server.address().port}`);
+}
