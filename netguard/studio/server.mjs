@@ -193,6 +193,7 @@ export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, di
   let savingTarget = false;
   const html = await readFile(new URL('./index.html', import.meta.url));
   let running = false;
+  let measuring = false;
   async function list() {
     const names = (await readdir(directory)).filter((name) => /^[0-9a-f-]{36}\.json$/.test(name));
     const runs = await Promise.all(names.map(async (name) => JSON.parse(await readFile(join(directory, name), 'utf8'))));
@@ -240,7 +241,7 @@ export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, di
           return raw ? send(200, JSON.parse(raw)) : send(404, { error: 'Run not found.' });
         }
       }
-      if (req.method === 'POST' && ['/api/check', '/api/import', '/api/targets'].includes(req.url)) {
+      if (req.method === 'POST' && ['/api/check', '/api/import', '/api/targets', '/api/telemetry/measure'].includes(req.url)) {
         if (req.headers.origin !== `http://${host}` || req.headers['x-netguard'] !== 'studio'
           || req.headers['content-type']?.split(';')[0] !== 'application/json') {
           return send(403, { error: 'Open the Studio page to submit a run.' });
@@ -257,6 +258,36 @@ export async function start({ port = 8090, bind = '127.0.0.1', captureSocket, di
         }
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InputError('Expected a JSON object.');
+        if (req.url === '/api/telemetry/measure') {
+          if (measuring) return send(409, { error:'A port measurement is already running.' });
+          measuring = true;
+          try {
+            const before = await readTelemetry(telemetrySource);
+            if (!before.ok || before.stale || ![0,1].every((id) => before.ports.some((row) => row.id === id))) {
+              return send(503, { error:'Ports 0 and 1 need fresh TRex data before measuring.' });
+            }
+            await new Promise((done) => setTimeout(done, 5000));
+            const after = await readTelemetry(telemetrySource);
+            if (!after.ok || after.stale || after.timestamp <= before.timestamp) {
+              return send(503, { error:'TRex stopped reporting fresh counters during the measurement.' });
+            }
+            const ports = [0,1].map((id) => {
+              const start = before.ports.find((row) => row.id === id);
+              const end = after.ports.find((row) => row.id === id);
+              const delta = (field) => {
+                const a = start?.[field], b = end?.[field];
+                return Number.isSafeInteger(a) && Number.isSafeInteger(b) && b >= a ? b - a : null;
+              };
+              return { id, tx:delta('opackets'), rx:delta('ipackets'), txErrors:delta('oerrors'), rxErrors:delta('ierrors') };
+            });
+            const measured = ports.every(({ tx,rx }) => tx !== null && rx !== null) && ports.some(({ tx,rx }) => tx || rx);
+            return send(201, await save({ kind:'TRex',target:'Port 0 and Port 1',source:'Live',
+              status:measured ? 'Recorded' : 'Needs review',
+              metrics:{ durationSeconds:Number((after.timestamp-before.timestamp).toFixed(2)), ports,
+                note:measured ? 'Port counter changes include all traffic seen during this window.' :
+                  'No traffic was seen or counters reset during the measurement.' } }));
+          } finally { measuring = false; }
+        }
         if (req.url === '/api/targets') {
           if (savingTarget) return send(409, { error:'Another target change is in progress.' });
           const existing = saved.find(({ id }) => id === body.id);
