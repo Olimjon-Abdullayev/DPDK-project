@@ -15,6 +15,7 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
 .capture{margin-bottom:20px}.capture-tools{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin:14px 0}.capture-tools label{margin:0;flex:1;min-width:180px}.capture-tools button:disabled{cursor:default}.capture-row{font-family:monospace;font-size:13px}.capture-row[aria-selected=true]{background:#1c3140}.packet-details{margin-top:18px}.packet-bytes{max-height:19rem;overflow:auto;white-space:pre;font:12px/1.6 monospace}
 .actions{display:flex;flex-wrap:wrap;gap:8px}.muted{color:var(--muted)}.chart{display:block;width:100%;height:160px;margin:12px 0}.detail-controls{margin-bottom:12px}details summary{cursor:pointer;color:var(--blue)}#targets{margin-top:12px}
 #live-results .table{max-height:440px}
+.ports{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:14px;margin:14px 0}.port{background:#0d1722;border:1px solid var(--line);border-radius:10px;padding:15px}.port h3{margin:0 0 8px}.port .chart{height:96px}.port-rates{display:grid;grid-template-columns:1fr 1fr;gap:10px}.port-rates strong{display:block;font-size:22px}.port-rates span{color:var(--muted);font-size:13px}.measurement{margin:12px 0}.guide{margin-bottom:20px}.guide p{margin:10px 0 0}.targets-lead{margin-top:14px}.target-summary{margin:9px 0;color:var(--muted)}.full-width{grid-column:1/-1}.packet-details a{color:var(--blue)}
 @media(max-width:800px){body{display:block}aside{padding:16px 20px;border-right:0;border-bottom:1px solid var(--line)}nav{display:flex;flex-wrap:wrap;margin-top:12px}main{padding:25px 16px}.columns{grid-template-columns:1fr}}@media(max-width:430px){header{display:block}.stats{gap:6px}.stat{padding:9px}}
 @media print{body{display:block;color:#000;background:white}aside,header a,#notice,.columns,.stats,.capture,.detail-controls{display:none!important}.card{background:white;color:#000;border:0}small,p,dt{color:#333}button{display:none!important}body:has(#detail:not([hidden])) #history{display:none!important}}
 </style>
@@ -27,12 +28,13 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
     <div><div class="kicker">Lab workspace</div><h1 id="title">Overview</h1><p id="description">Service checks, telemetry and security evidence.</p></div>
     <div class="actions"><a class="button" href="/reports.csv">Export CSV</a><a class="button" href="/reports.json">Export JSON</a></div>
   </header>
-  <div class="stats" aria-label="Recent run totals">
+  <div class="stats" id="stats" aria-label="Recent run totals">
     <div class="card stat"><small>Recent runs</small><strong id="count">0</strong></div>
     <div class="card stat"><small>Passed</small><strong id="pass">0</strong></div>
     <div class="card stat"><small>Failed or needs review</small><strong id="review">0</strong></div>
   </div>
   <p id="notice" role="status"></p>
+  <details class="card guide" id="guide"><summary>How to use this page</summary><p id="guide-text"></p></details>
   <section class="card capture" id="live-capture" hidden aria-labelledby="live-capture-title">
     <h2 id="live-capture-title">Live packet capture</h2>
     <p>Inspect packet headers on the configured lab interface. Each capture ends after 20 seconds or 500 packets.</p>
@@ -50,12 +52,17 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
     </table></div></div>
   </section>
   <section class="card capture" id="telemetry" hidden>
-    <h2>TRex telemetry</h2>
+    <h2>Live TRex ports</h2>
     <p id="telemetry-status" role="status"></p>
-    <canvas class="chart" id="telemetry-chart" width="720" height="160" role="img" aria-label="TRex transmit and receive network rates over time"></canvas>
-    <p id="telemetry-chart-note"></p>
+    <div class="ports" id="port-cards"></div>
+    <div class="actions">
+      <button type="button" class="primary" id="measure" disabled>Measure both ports for 5 seconds</button>
+      <button type="button" id="open-checks">Open service tests</button>
+    </div>
+    <p class="measurement" id="measure-summary" aria-live="polite">Counts packets already flowing through the TRex ports.</p>
     <div class="table"><table><thead><tr><th>Port</th><th>TX packets/s</th><th>RX packets/s</th><th>TX packets</th><th>RX packets</th></tr></thead>
       <tbody id="telemetry-rows"></tbody></table></div>
+    <small>Graphs show packets per second. Green is TX, blue is RX. Totals are cumulative engine counters.</small>
   </section>
   <section class="card capture" id="trend" hidden>
     <h2>Service latency</h2>
@@ -83,13 +90,15 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
   </section>
   <div class="columns">
     <form class="card" id="check">
-      <h2>Service health check</h2>
+      <h2>Run a service test</h2>
       <label>Saved target<select id="profile" required></select></label>
+      <p class="target-summary" id="selected-endpoint"></p>
       <div class="actions"><button type="submit" class="primary" id="run">Run check</button>
         <button type="submit" id="baseline">Run 3-request baseline</button></div>
       <p id="profileNote" hidden>Configure a target on the Studio VM to enable live checks.</p>
       <details id="targets" hidden>
-        <summary>Manage lab targets</summary>
+        <summary>Add or edit a target</summary>
+        <p class="targets-lead" id="target-help"></p>
         <div class="capture-tools">
           <label>Saved configuration<select id="target-edit"></select></label>
           <label>Check type<select id="target-type"><option>Web</option><option>DNS</option><option>TLS</option><option>TCP</option></select></label>
@@ -100,13 +109,18 @@ button,a.button,input,select,textarea{font:inherit;border:1px solid #46596f;bord
       </details>
     </form>
     <form class="card" id="import">
-      <h2>Import evidence</h2>
+      <h2 id="evidence-heading">Record test evidence</h2>
       <label>Module<select id="kind"></select></label>
       <label>Target or bench<input id="target" maxlength="180" required></label>
       <label>Evidence reference<input id="reference" maxlength="180" placeholder="Report ID or log record reference"></label>
-      <label>JSON evidence<textarea id="evidence" required spellcheck="false"></textarea></label>
-      <label>Read a JSON evidence file<input type="file" id="evidence-file" accept=".json,application/json"></label>
-      <button type="submit" class="primary">Import result</button>
+      <div id="evidence-fields"></div>
+      <details id="advanced-import">
+        <summary>Advanced JSON import</summary>
+        <label>Paste a JSON result<textarea id="evidence" spellcheck="false"></textarea></label>
+        <label>Open a JSON file<input type="file" id="evidence-file" accept=".json,application/json"></label>
+        <button type="submit" value="json">Import JSON result</button>
+      </details>
+      <div class="actions targets-lead"><button type="submit" value="fields" class="primary">Save evidence</button></div>
     </form>
   </div>
   <section class="card" id="detail" hidden aria-label="Selected run"></section>
@@ -296,6 +310,15 @@ const samples = {
   Capture: {packets:30,protocol:'DNS',summary:'Redacted offline capture summary'}
 };
 const options = Object.keys(samples);
+const guides = {
+  Overview:'Run the selected service check, then open its saved result. Use TRex / DPDK for two-port monitoring and Packet Explorer for packet inspection.',
+  'TRex / DPDK':'Read TX and RX on both ports. Use Measure both ports to save a five-second observation while the lab engine carries traffic. Use the evidence form only for a completed external test.',
+  'Web & DNS':'Choose a target and run one check. For an HTTP baseline, sample three requests. Add or edit a target to choose a lab IP, port and check type.',
+  'Packet Explorer':'Start live capture to watch headers reaching the server, or choose a PCAP file to inspect offline. Click a packet number to read its layers and bytes.',
+  'IDS / IPS':'Choose IDS for an observed alert or IPS for a recorded allow or block. Enter the event ID from the sensor so the outcome can be checked.',
+  WAF:'Enter the expected and observed decision and the matching WAF audit event ID. Studio marks missing audit evidence as Needs review.',
+  Reports:'Filter the run history by target, result or reference. Open a run for details, or export the available report records.'
+};
 let runs = [], profiles = [], section = 'Overview';
 let targetHosts = [];
 function el(tag, content, parent) {
@@ -319,6 +342,8 @@ function render() {
   const shown = relevant.filter((run) => [run.id, run.at, run.kind, run.target, run.source, run.status, run.reference]
     .some((value) => String(value || '').toLowerCase().includes(filter)));
   $('title').textContent = section;
+  $('guide-text').textContent = guides[section];
+  $('stats').hidden = !['Overview','Reports'].includes(section);
   $('description').textContent = section === 'Packet Explorer' ? 'Inspect offline captures and review imported summaries.' :
     'Service checks, telemetry and security evidence.';
   $('count').textContent = shown.length;
@@ -329,11 +354,15 @@ function render() {
   $('live-capture').hidden = section !== 'Packet Explorer';
   $('telemetry').hidden = section !== 'TRex / DPDK';
   $('trend').hidden = !['Overview','Web & DNS'].includes(section);
+  const tools = $('check').parentElement;
+  if ($('trend').previousElementSibling !== tools) tools.after($('trend'));
   const kinds = modules.length ? options.filter((kind) => modules.includes(kind)) : options;
-  $('import').hidden = !kinds.length || section === 'Reports';
+  $('import').hidden = !kinds.length || ['Overview','Reports'].includes(section);
+  $('check').classList.toggle('full-width', $('import').hidden);
   const currentKind = $('kind').value;
   $('kind').replaceChildren(...kinds.map((kind) => new Option(kind,kind)));
   if (kinds.includes(currentKind)) $('kind').value = currentKind;
+  if ($('kind').value !== currentKind || !$('evidence-fields').children.length) setupEvidence();
   $('evidence').placeholder = JSON.stringify(samples[$('kind').value] ?? {}, null, 2);
   $('rows').replaceChildren();
   $('empty').hidden = shown.length > 0;
@@ -364,7 +393,34 @@ async function showDetail() {
     if (!value) continue;
     el('dt',label,details); el('dd',value,details);
   }
-  el('pre',JSON.stringify({metrics:run.metrics,profile:run.profile},null,2),box);
+  function detailTable(title, columns, rows) {
+    el('h2',title,box);
+    const table = el('table','',el('div','',box));
+    table.parentElement.className = 'table';
+    const heading = el('tr','',el('thead','',table));
+    for (const label of columns) el('th',label,heading);
+    const body = el('tbody','',table);
+    for (const values of rows) {
+      const row = el('tr','',body);
+      for (const value of values) el('td',value ?? '—',row);
+    }
+  }
+  const metrics = run.metrics || {};
+  if (metrics.samples) detailTable('HTTP baseline',['Request','HTTP status','Response time'],
+    metrics.samples.map((sample,index) => [index + 1,sample.statusCode,sample.ms + ' ms']));
+  if (metrics.ports) detailTable('Port counter changes',['Port','TX packets','RX packets','TX errors','RX errors'],
+    metrics.ports.map((port) => [port.id,port.tx,port.rx,port.txErrors,port.rxErrors]));
+  const labels = { ms:'Response time (ms)',statusCode:'HTTP status',lossPercent:'Estimated loss (%)',
+    durationSeconds:'Duration (s)',eventId:'Event ID',eventTimestamp:'Event time',failureRate:'Request failure ratio',
+    p95Ms:'p95 latency (ms)',tx:'TX packets',rx:'RX packets',daysLeft:'Certificate days remaining' };
+  for (const [key,value] of Object.entries(metrics)) {
+    if (value === null || typeof value === 'object') continue;
+    el('dt',labels[key] || key.replace(/^./, (c) => c.toUpperCase()),details);
+    el('dd',String(value),details);
+  }
+  const raw = el('details','',box);
+  el('summary','Raw record',raw);
+  el('pre',JSON.stringify({metrics,profile:run.profile},null,2),raw);
   if (run.reference) {
     const related = runs.filter((item) => item.id !== id && item.reference === run.reference);
     if (related.length) {
@@ -385,21 +441,30 @@ async function submit(path, data, button) {
     const run = await api(path,data);
     runs = [run,...runs].slice(0,200);
     render();
-    $('notice').textContent = 'Result saved.';
+    $('notice').textContent = 'Saved result: ' + run.status + '.';
     location.hash = 'run=' + run.id;
+    if (path === '/api/telemetry/measure') {
+      const counts = run.metrics.ports.map((p) => 'Port ' + p.id + ' TX ' + (p.tx ?? '—') + ' / RX ' + (p.rx ?? '—'));
+      $('measure-summary').textContent = counts.join(' · ') + ' · ' + run.metrics.note;
+    }
+    await showDetail();
+    if (path === '/api/check') $('detail').scrollIntoView({ block:'nearest', behavior:'smooth' });
   } catch (error) { $('notice').textContent = error.message; }
-  finally { button.disabled = false; }
+  finally { button.disabled = false; if (button === $('measure')) measuringPorts = false; }
+}
+function chooseSection(name) {
+  section=name; location.hash=''; render();
+  clearTimeout(liveTimer);
+  clearTimeout(telemetryTimer);
+  if (name === 'Packet Explorer') updateLive();
+  if (name === 'TRex / DPDK') updateTelemetry();
+  window.scrollTo(0,0);
 }
 for (const name of Object.keys(sections)) {
-  el('button',name,$('nav')).addEventListener('click',() => {
-    section=name; location.hash=''; render();
-    clearTimeout(liveTimer);
-    clearTimeout(telemetryTimer);
-    if (name === 'Packet Explorer') updateLive();
-    if (name === 'TRex / DPDK') updateTelemetry();
-  });
+  el('button',name,$('nav')).addEventListener('click',() => chooseSection(name));
 }
-$('kind').addEventListener('change',() => $('evidence').placeholder = JSON.stringify(samples[$('kind').value],null,2));
+$('kind').addEventListener('change',setupEvidence);
+$('open-checks').addEventListener('click',() => chooseSection('Web & DNS'));
 $('check').addEventListener('submit',(event) => {
   event.preventDefault();
   submit('/api/check',{id:$('profile').value,baseline:event.submitter === $('baseline')},event.submitter || $('run'));
@@ -424,11 +489,15 @@ function printProfileOptions(selection) {
   $('target-edit').replaceChildren(new Option('Add target',''), ...profiles.filter((item) => !item.builtIn)
     .map((item) => new Option(item.name,item.id)));
   $('targets').hidden = targetHosts.length === 0;
+  $('target-help').textContent = 'Approved IPv4 addresses: ' + targetHosts.join(', ') + '. Example for the lab web service: http://192.168.1.2:8000/.';
   showTargetFields();
   syncProfile();
 }
 function syncProfile() {
-  $('baseline').disabled = profiles.find(({id}) => id === $('profile').value)?.kind !== 'Web';
+  const profile = profiles.find(({id}) => id === $('profile').value);
+  $('baseline').disabled = profile?.kind !== 'Web';
+  $('selected-endpoint').textContent = profile?.url || (profile?.kind === 'DNS' ?
+    profile.hostname + ' via ' + profile.server + ':53' : profile?.host ? profile.host + ':' + profile.port : '');
   showLatency();
 }
 $('profile').addEventListener('change',syncProfile);
@@ -436,7 +505,7 @@ function showTargetFields() {
   const config = profiles.find(({id}) => id === $('target-edit').value);
   const type = $('target-type').value;
   const fields = {
-    Web:[['url','HTTP or HTTPS URL','http://' + (targetHosts[0] || '127.0.0.1') + '/'],['status','Expected status',200],['maxMs','Maximum latency (ms)',1000]],
+    Web:[['url','Full URL with port','http://' + (targetHosts.at(-1) || '127.0.0.1') + ':8000/'],['status','Expected status',200],['maxMs','Maximum latency (ms)',1000]],
     DNS:[['server','Resolver address',targetHosts[0] || ''],['hostname','DNS name',''],['expected','Expected IPv4 record','']],
     TLS:[['host','Server address',targetHosts[0] || ''],['port','TLS port',443],['servername','Certificate hostname (optional)',''],['minDays','Minimum days remaining',14]],
     TCP:[['host','Server address',targetHosts[0] || ''],['port','TCP port',8000]]
@@ -467,8 +536,9 @@ async function saveTarget(remove) {
   $('target-save').disabled = true;
   $('target-remove').disabled = true;
   try {
+    const previousIds = new Set(profiles.map((profile) => profile.id));
     profiles = await api('/api/targets',target);
-    printProfileOptions(id);
+    printProfileOptions(remove ? '' : id || profiles.find(({id}) => !previousIds.has(id))?.id);
     $('target-name').value = '';
     $('notice').textContent = remove ? 'Target removed.' : 'Target saved.';
   } catch (error) { $('notice').textContent = error.message; }
@@ -508,40 +578,109 @@ function showLatency() {
   $('latency-chart-note').textContent = samples.length ? samples.length + ' passing runs · latest ' + samples.at(-1) + ' ms' :
     'Run a saved target check to populate the chart.';
 }
-let telemetryTimer, previousTelemetry, telemetryPoints = [];
+let telemetryTimer, previousTelemetry, measuringPorts = false;
+const telemetryPoints = new Map();
+$('measure').addEventListener('click',() => {
+  measuringPorts = true;
+  $('measure-summary').textContent = 'Measuring changes on ports 0 and 1…';
+  submit('/api/telemetry/measure',{},$('measure'));
+});
 async function updateTelemetry() {
   try {
     const state = await api('/api/telemetry');
     if (section !== 'TRex / DPDK') return;
     $('telemetry-status').textContent = !state.configured ? 'No read-only collector feed is configured.' :
-      !state.ok ? 'Collector feed is unavailable.' : state.stale ? 'Collector data is stale or its clock differs.' : 'Receiving read-only port counters.';
+      !state.ok ? 'TRex offline: the collector is unavailable.' : state.stale ? 'TRex data is stale or its clock differs.' : 'TRex online: receiving live port counters.';
+    const fresh = state.ok && !state.stale;
+    $('measure').disabled = measuringPorts || !fresh || ![0,1].every((id) => state.ports.some((port) => port.id === id));
+    const counters = fresh ? state.ports : [];
+    $('port-cards').replaceChildren();
     $('telemetry-rows').replaceChildren();
-    for (const p of state.ports) {
+    for (const id of [0,1]) {
+      const p = counters.find((port) => port.id === id);
+      const card = el('div','',$('port-cards'));
+      card.className = 'port';
+      el('h3','Port ' + id,card);
+      const rates = el('div','',card);
+      rates.className = 'port-rates';
+      for (const [label,rate] of [['TX packets/s',p?.tx_pps],['RX packets/s',p?.rx_pps]]) {
+        const item = el('div','',rates);
+        el('span',label,item);
+        el('strong',rate === null || rate === undefined ? '—' : Math.round(rate).toLocaleString(),item);
+      }
+      if (!p) {
+        el('small','Waiting for live counters',card);
+        continue;
+      }
+      const series = telemetryPoints.get(id) || [];
+      if (state.timestamp !== previousTelemetry) series.push({ tx:p.tx_pps ?? 0,rx:p.rx_pps ?? 0 });
+      if (series.length > 40) series.shift();
+      telemetryPoints.set(id,series);
+      const chart = el('canvas','',card);
+      chart.id = 'port-chart-' + id; chart.width = 320; chart.height = 95; chart.className = 'chart';
+      chart.setAttribute('role','img');
+      chart.setAttribute('aria-label','Transmit and receive packet rates for port ' + id);
+      lineChart(chart.id,[
+        { values:series.map((v) => v.tx), color:'#7ff0c1' },{ values:series.map((v) => v.rx), color:'#9abfff' }
+      ]);
       const row = el('tr','',$('telemetry-rows'));
       for (const field of ['id','tx_pps','rx_pps','opackets','ipackets']) el('td',p[field]?.toLocaleString() ?? '—',row);
     }
-    if (state.ok && !state.stale && state.timestamp !== previousTelemetry) {
-      previousTelemetry = state.timestamp;
-      telemetryPoints = [...telemetryPoints, {
-        tx: state.ports.reduce((total,p) => total + (p.tx_pps ?? 0),0),
-        rx: state.ports.reduce((total,p) => total + (p.rx_pps ?? 0),0)
-      }].slice(-40);
-    }
-    lineChart('telemetry-chart',[
-      { values:telemetryPoints.map((p) => p.tx), color:'#7ff0c1' }, { values:telemetryPoints.map((p) => p.rx), color:'#9abfff' }
-    ]);
-    $('telemetry-chart-note').textContent = telemetryPoints.length ? 'Total packets/s · green TX · blue RX' : 'Waiting for current port samples.';
+    if (fresh) previousTelemetry = state.timestamp;
     if (state.configured) telemetryTimer = setTimeout(updateTelemetry,2000);
   } catch (error) {
-    if (section === 'TRex / DPDK') $('telemetry-status').textContent = error.message;
+    if (section === 'TRex / DPDK') {
+      $('telemetry-status').textContent = error.message;
+      $('measure').disabled = true;
+      telemetryTimer = setTimeout(updateTelemetry,3000);
+    }
   }
+}
+function setupEvidence() {
+  const kind = $('kind').value;
+  $('evidence').placeholder = JSON.stringify(samples[kind],null,2);
+  const fields = $('evidence-fields');
+  fields.replaceChildren();
+  function add(name,label,options) {
+    const wrapper = el('label',label,fields);
+    const input = el(Array.isArray(options) ? 'select' : 'input','',wrapper);
+    input.name = name;
+    if (Array.isArray(options)) input.replaceChildren(...options.map(([value,title]) => new Option(title,value)));
+    else {
+      input.type = options ? 'number' : 'text';
+      if (options) { input.min = 0; input.step = options === 'decimal' ? 'any' : '1'; }
+    }
+  }
+  if (['TRex','DPDK'].includes(kind)) {
+    add('tx','Transmitted packets','integer'); add('rx','Received packets','integer');
+  } else if (kind === 'k6') {
+    add('requests','HTTP requests','integer'); add('p95','95th-percentile latency (ms)','decimal');
+    add('failed','Failed requests (%)','decimal');
+  } else if (['IDS','IPS','WAF'].includes(kind)) {
+    const choices = kind === 'IDS' ? [['alert','Alert']] : [['block','Block'],['allow','Allow']];
+    add('expected','Expected decision',choices);
+    add('observed','Observed decision',[['','Evidence missing'],...choices]);
+    add('eventId','Sensor or audit event ID');
+  } else if (kind === 'Capture') {
+    add('packets','Packet count','integer'); add('protocol','Protocol'); add('summary','Capture notes');
+  }
+  $('evidence-heading').textContent = ['IDS','IPS','WAF'].includes(kind) ? 'Record an observed security result' : 'Record a completed test';
+}
+function evidenceFromFields(kind) {
+  const result = {};
+  for (const field of $('evidence-fields').querySelectorAll('[name]')) {
+    if (field.type === 'number' && !Number.isFinite(field.valueAsNumber)) throw Error('Fill in each number from the test result.');
+    result[field.name] = field.type === 'number' ? field.valueAsNumber : field.value.trim();
+  }
+  return kind === 'k6' ? { metrics:{ http_reqs:{ count:result.requests },
+    http_req_duration:{ 'p(95)':result.p95 },http_req_failed:{ value:result.failed/100 } } } : result;
 }
 $('import').addEventListener('submit',(event) => {
   event.preventDefault();
   try {
-    const evidence=JSON.parse($('evidence').value);
+    const evidence=event.submitter?.value === 'json' ? JSON.parse($('evidence').value) : evidenceFromFields($('kind').value);
     submit('/api/import',{kind:$('kind').value,name:$('target').value,reference:$('reference').value,evidence},event.submitter);
-  } catch { $('notice').textContent = 'Enter valid JSON evidence.'; }
+  } catch (error) { $('notice').textContent = event.submitter?.value === 'json' ? 'Choose a valid JSON result file or paste the result.' : error.message; }
 });
 let currentCapture, packetMatches = [], packetPage = 0, selectedPacket, captureVersion = 0;
 function displayEndpoint(address, port) {
@@ -630,6 +769,7 @@ $('capture-file').addEventListener('change', async () => {
     $('capture-filter').value = '';
     filterPackets();
     $('capture-results').hidden = false;
+    if (packetMatches.length) showPacket(packetMatches[0]);
   } catch (error) {
     if (version === captureVersion) $('capture-status').textContent = error.message;
   }
